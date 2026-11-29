@@ -83,6 +83,10 @@ jobs:
         # Missing GitHub secrets expand to empty strings; electron-builder treats
         # an empty CSC_LINK as a certificate path. Omit it for ad-hoc signing.
         run: env -u CSC_LINK -u CSC_KEY_PASSWORD npx electron-builder --mac dmg zip --${{ matrix.arch }} --config.mac.identity=- --config.mac.entitlements=build/entitlements.local.plist --config.mac.entitlementsInherit=build/entitlements.local.plist --publish never
+      - name: Verify the published macOS helper can install this upgrade
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash scripts/check-installer-upgrade.sh "${{ matrix.arch }}" "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
