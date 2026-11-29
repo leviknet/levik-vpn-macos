@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import { app } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { UpdateInfo } from "electron-updater";
+import { resolveDesktopLocale, type DesktopLocale } from "../../desktop-core/shared/locale";
+import { nativeMessages } from "../../desktop-core/shared/nativeLocale";
 import type { AppSnapshot } from "../../shared/contracts";
 import { serviceEndpoints } from "../platform/serviceEndpoints";
 import { releaseDecision, type ManagedRelease } from "./releaseControl";
@@ -27,6 +29,8 @@ interface AppUpdaterEvents {
 const PERIODIC_CHECK_MS = 4 * 60 * 60_000;
 
 export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
+  private readonly locale = resolveDesktopLocale(app.getPreferredSystemLanguages?.() ?? []);
+  private readonly copy = nativeMessages(this.locale).update;
   private readonly updateUrlOverride = process.env.LEVIK_UPDATE_URL;
   private checking: Promise<void> | null = null;
   private checkingManaged = false;
@@ -42,15 +46,15 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.allowPrerelease = false;
     if (this.updateUrlOverride) autoUpdater.setFeedURL({ provider: "generic", url: this.updateUrlOverride });
-    autoUpdater.on("checking-for-update", () => this.patch({ status: "checking", message: "Проверяем обновления…" }));
+    autoUpdater.on("checking-for-update", () => this.patch({ status: "checking", message: this.copy.checking }));
     autoUpdater.on("update-available", (info) => {
       if (this.checkingManaged || ["downloading", "downloaded", "installing"].includes(this.state.status)) return;
       this.showAvailable(info, null);
     });
     autoUpdater.on("update-not-available", () => { if (!this.checkingManaged) this.showUpToDate(); });
-    autoUpdater.on("download-progress", (progress) => this.patch({ status: "downloading", progress: Math.round(progress.percent), message: "Загрузка обновления…" }));
+    autoUpdater.on("download-progress", (progress) => this.patch({ status: "downloading", progress: Math.round(progress.percent), message: this.copy.downloading }));
     autoUpdater.on("error", (error) => {
-      if (!this.checking) this.patch({ status: "error", progress: null, message: safeUpdateError(error) });
+      if (!this.checking) this.patch({ status: "error", progress: null, message: safeUpdateError(error, this.locale) });
     });
   }
 
@@ -66,7 +70,7 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
 
   async check(silent = false): Promise<void> {
     if (!app.isPackaged) {
-      if (!silent) this.patch({ status: "upToDate", version: app.getVersion(), progress: null, message: "Обновления проверяются только в установленной сборке" });
+      if (!silent) this.patch({ status: "upToDate", version: app.getVersion(), progress: null, message: this.copy.packagedOnly });
       return;
     }
     if (["downloading", "downloaded", "installing"].includes(this.state.status)) return;
@@ -90,19 +94,19 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
       }
     }
     if (!silent || this.state.status === "checking") {
-      this.patch({ status: "error", progress: null, message: safeUpdateError(error) });
+      this.patch({ status: "error", progress: null, message: safeUpdateError(error, this.locale) });
     }
   }
 
   private async checkManagedRelease(mirrors: readonly string[]): Promise<boolean> {
     this.checkingManaged = true;
-    this.patch({ status: "checking", message: "Проверяем обновления…" });
+    this.patch({ status: "checking", message: this.copy.checking });
     try {
-      const decision = await releaseDecision(app.getVersion(), this.installationId?.());
+      const decision = await releaseDecision(app.getVersion(), this.installationId?.(), this.locale);
       if (!decision.configured) return false;
       const release = decision.update;
       if (!release) {
-        this.showUpToDate("Для этого устройства пока нет обновлений");
+        this.showUpToDate(this.copy.noUpdateForDevice);
         return true;
       }
       for (const feed of await reachableFeeds(mirrors, release.feedPath)) {
@@ -115,10 +119,10 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
           return true;
         } catch { /* Try the next approved feed. */ }
       }
-      this.patch({ status: "error", version: null, progress: null, message: "Файлы обновления недоступны", required: release.required });
+      this.patch({ status: "error", version: null, progress: null, message: this.copy.filesMissing, required: release.required });
       return true;
     } catch {
-      this.patch({ status: "error", version: null, progress: null, message: "Не удалось проверить доступность обновления" });
+      this.patch({ status: "error", version: null, progress: null, message: this.copy.policyUnavailable });
       return true;
     } finally {
       this.checkingManaged = false;
@@ -131,7 +135,7 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
     this.feed = url;
   }
 
-  private showUpToDate(message = "Установлена актуальная версия"): void {
+  private showUpToDate(message = this.copy.upToDate): void {
     this.availableInfo = null;
     this.downloadedUpdate = null;
     this.patch({ status: "upToDate", version: app.getVersion(), progress: null, message, required: false, releaseTitle: null, releaseNotes: null });
@@ -141,36 +145,36 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
     this.availableInfo = info;
     this.downloadedUpdate = null;
     const { version } = info;
-    this.patch({ status: "available", version, progress: 0, message: `Доступна версия ${version}`,
+    this.patch({ status: "available", version, progress: 0, message: this.copy.available(version),
       required: release?.required ?? false, releaseTitle: release?.title ?? null, releaseNotes: release?.notes ?? null });
     this.emit("available", version);
   }
 
   async download(): Promise<void> {
     const info = this.availableInfo;
-    if (this.state.status !== "available" || !info) throw new Error("Сначала проверьте наличие обновления");
-    this.patch({ status: "downloading", progress: 0, message: "Загрузка обновления…" });
+    if (this.state.status !== "available" || !info) throw new Error(this.copy.checkFirst);
+    this.patch({ status: "downloading", progress: 0, message: this.copy.downloading });
     try {
       const paths = await autoUpdater.downloadUpdate();
-      this.patch({ status: "downloading", progress: 100, message: "Проверка обновления…" });
+      this.patch({ status: "downloading", progress: 100, message: this.copy.verifyingUpdate });
       this.downloadedUpdate = await verifyDownloadedUpdate(paths, info);
-      this.patch({ status: "downloaded", version: info.version, progress: 100, message: "Обновление готово к установке" });
+      this.patch({ status: "downloaded", version: info.version, progress: 100, message: this.copy.downloaded });
     } catch (error) {
       this.downloadedUpdate = null;
-      this.patch({ status: "error", progress: null, message: safeUpdateError(error) });
+      this.patch({ status: "error", progress: null, message: safeUpdateError(error, this.locale) });
       throw error;
     }
   }
 
   async install(prepare: () => Promise<void>, beforeQuit: () => void): Promise<void> {
     const downloaded = this.downloadedUpdate;
-    if (this.state.status !== "downloaded" || !downloaded) throw new Error("Обновление ещё не загружено");
+    if (this.state.status !== "downloaded" || !downloaded) throw new Error(this.copy.notDownloaded);
     let preparedUpdate: PreparedMacUpdate | null = null;
     let handedOff = false;
-    this.patch({ status: "installing", progress: 100, message: "Проверка приложения…" });
+    this.patch({ status: "installing", progress: 100, message: this.copy.verifyingApp });
     try {
       preparedUpdate = await prepareMacUpdate(downloaded);
-      this.patch({ status: "installing", progress: 100, message: "Подготовка к установке…" });
+      this.patch({ status: "installing", progress: 100, message: this.copy.preparingInstall });
       await prepare();
       await launchMacUpdateInstaller(preparedUpdate);
       handedOff = true;
@@ -184,7 +188,7 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
           console.error("Failed to clean prepared macOS update staging", cleanupError);
         }
       }
-      this.patch({ status: "downloaded", progress: 100, message: `Не удалось запустить установку: ${safeUpdateError(error)}` });
+      this.patch({ status: "downloaded", progress: 100, message: `${this.copy.installFailed}: ${safeUpdateError(error, this.locale)}` });
       throw error;
     }
   }
@@ -211,13 +215,14 @@ async function reachableFeeds(origins: readonly string[], path: string): Promise
   return feeds.filter((_, index) => reachable[index]);
 }
 
-function safeUpdateError(error: unknown): string {
+function safeUpdateError(error: unknown, locale: DesktopLocale): string {
+  const copy = nativeMessages(locale).update;
   const message = error instanceof Error ? error.message : "";
   if (/\b404\b|ERR_UPDATER_CHANNEL_FILE_NOT_FOUND/.test(message)) {
-    return "Обновления пока не опубликованы";
+    return copy.notPublished;
   }
   if (/ENOTFOUND|ETIMEDOUT|ECONNREFUSED|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED/.test(message)) {
-    return "Сервер обновлений недоступен. Повторите попытку позже.";
+    return copy.networkFailure;
   }
-  return "Не удалось выполнить обновление. Повторите попытку позже.";
+  return copy.failed;
 }

@@ -23,6 +23,20 @@ const russian = {
     selectLinuxApp: "Выберите приложение Linux", selectWindowsApp: "Выберите приложение Windows", windowsAppsFilter: "Приложения Windows", add: "Добавить",
     filesToSend: "Файлы для передачи", send: "Отправить", dropFolder: "Папка для полученных файлов", choose: "Выбрать",
   },
+  update: {
+    checking: "Проверяем обновления…", downloading: "Загрузка обновления…",
+    downloaded: "Обновление готово к установке", packagedOnly: "Обновления проверяются только в установленной сборке",
+    noUpdateForDevice: "Для этого устройства пока нет обновлений", filesMissing: "Файлы обновления недоступны",
+    policyUnavailable: "Не удалось проверить доступность обновления", upToDate: "Установлена актуальная версия",
+    available: (version: string) => `Доступна версия ${version}`,
+    checkFirst: "Сначала проверьте наличие обновления", notDownloaded: "Обновление ещё не загружено",
+    verifyingUpdate: "Проверка обновления…", verifyingApp: "Проверка приложения…",
+    preparingInstall: "Подготовка к установке…", installFailed: "Не удалось запустить установку",
+    notPublished: "Обновления пока не опубликованы", networkFailure: "Сервер обновлений недоступен. Повторите попытку позже.",
+    failed: "Не удалось выполнить обновление. Повторите попытку позже.", checkFailed: "Не удалось проверить обновления",
+    notificationTitle: (version: string) => `Доступна новая версия Levik VPN ${version}`,
+    notificationBody: "Откройте приложение, чтобы скачать и установить обновление.",
+  },
 };
 
 const english: typeof russian = {
@@ -46,6 +60,20 @@ const english: typeof russian = {
     guestInviteFilter: "Levik invitation", connect: "Connect",
     selectLinuxApp: "Choose a Linux application", selectWindowsApp: "Choose a Windows application", windowsAppsFilter: "Windows applications", add: "Add",
     filesToSend: "Files to send", send: "Send", dropFolder: "Folder for received files", choose: "Choose",
+  },
+  update: {
+    checking: "Checking for updates…", downloading: "Downloading update…",
+    downloaded: "The update is ready to install", packagedOnly: "Update checks are available in the installed app",
+    noUpdateForDevice: "No update is available for this device yet", filesMissing: "The update files are unavailable",
+    policyUnavailable: "Could not check update availability", upToDate: "You have the latest version",
+    available: (version) => `Version ${version} is available`,
+    checkFirst: "Check for an update first", notDownloaded: "The update has not been downloaded yet",
+    verifyingUpdate: "Verifying the update…", verifyingApp: "Verifying the app…",
+    preparingInstall: "Preparing to install…", installFailed: "Could not start installation",
+    notPublished: "No updates have been published yet", networkFailure: "The update server is unavailable. Try again later.",
+    failed: "Could not complete the update. Try again later.", checkFailed: "Could not check for updates",
+    notificationTitle: (version) => `Levik VPN ${version} is available`,
+    notificationBody: "Open the app to download and install the update.",
   },
 };
 

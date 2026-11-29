@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import type { DesktopLocale } from "../../desktop-core/shared/locale";
+import { nativeMessages } from "../../desktop-core/shared/nativeLocale";
 import { serviceEndpoints } from "../platform/serviceEndpoints";
 
 const PLATFORM = "macos";
@@ -20,8 +22,8 @@ export function releaseInstallId(deviceId: string): string {
   return createHash("sha256").update("levik-desktop-release:v1:").update(deviceId).digest("hex");
 }
 
-export async function releaseDecision(installed: string, installId: string | undefined): Promise<ReleaseDecision> {
-  if (!installId || !VERSION.test(installed)) throw new Error("Не удалось определить установленную версию");
+export async function releaseDecision(installed: string, installId: string | undefined, locale: DesktopLocale = "ru"): Promise<ReleaseDecision> {
+  if (!installId || !VERSION.test(installed)) throw new Error(nativeMessages(locale).update.checkFailed);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4_500);
   try {
@@ -36,19 +38,19 @@ export async function releaseDecision(installed: string, installId: string | und
           || Number(response.headers.get("content-length") ?? "0") > API_RESPONSE_LIMIT) throw new Error("Invalid response");
       const raw = await response.text();
       if (Buffer.byteLength(raw) > API_RESPONSE_LIMIT) throw new Error("Invalid response");
-      const decision = parseDecision(JSON.parse(raw), installed);
+      const decision = parseDecision(JSON.parse(raw), installed, locale);
       if (!decision) throw new Error("Invalid release policy");
       return decision;
     }));
   } catch {
-    throw new Error("Не удалось проверить доступность обновления для этого устройства");
+    throw new Error(nativeMessages(locale).update.policyUnavailable);
   } finally {
     clearTimeout(timer);
     controller.abort();
   }
 }
 
-function parseDecision(value: unknown, installed: string): ReleaseDecision | null {
+function parseDecision(value: unknown, installed: string, locale: DesktopLocale): ReleaseDecision | null {
   if (!record(value) || value.ok !== true) return null;
   if (value.configured === false && value.update === null) return { configured: false };
   if (value.configured !== true) return null;
@@ -62,8 +64,8 @@ function parseDecision(value: unknown, installed: string): ReleaseDecision | nul
     version: update.version,
     feedPath: update.feedPath,
     required: update.forceUpdate || typeof minimum === "string" && belowVersion(installed, minimum),
-    title: boundedText(update.titleRu, 256),
-    notes: boundedText(update.changelogRu, 4_096),
+    title: (locale === "en" ? boundedText(update.titleEn, 256) : null) ?? boundedText(update.titleRu, 256),
+    notes: (locale === "en" ? boundedText(update.changelogEn, 4_096) : null) ?? boundedText(update.changelogRu, 4_096),
   } };
 }
 
