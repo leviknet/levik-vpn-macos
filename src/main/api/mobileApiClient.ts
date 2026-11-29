@@ -1,3 +1,5 @@
+import type { DesktopLocale } from "../../desktop-core/shared/locale";
+import { apiErrorMessage } from "../../desktop-core/main/platform/apiLocale";
 import type { ServiceRouteStatus } from "../../shared/serviceRoutes";
 import type {
   ApprovalDecisionResponse,
@@ -39,11 +41,16 @@ export class MobileApiError extends Error {
 export class MobileApiClient {
   private readonly endpoints: ApiEndpoints;
 
+  private localize(ru: string, en: string): string {
+    return this.locale() === "en" ? en : ru;
+  }
+
   constructor(
     baseUrl: string,
     private readonly signer: RequestSigner,
     private readonly version: string,
     refreshEndpoints?: () => Promise<boolean>,
+    private readonly locale: () => DesktopLocale = () => "ru",
   ) {
     this.endpoints = new ApiEndpoints(baseUrl, refreshEndpoints);
   }
@@ -151,7 +158,7 @@ export class MobileApiClient {
       { code },
       accessToken,
     );
-    if (response.state !== "authorized") throw new MobileApiError("API отклонил авторизацию устройства");
+    if (response.state !== "authorized") throw new MobileApiError(this.localize("API отклонил авторизацию устройства", "The server declined device authorization."));
   }
 
   /** Settings shared by the user's apps, docs/app-platform.md. */
@@ -217,13 +224,13 @@ export class MobileApiClient {
       if (!response.redirected && response.status === 401 && contentType.includes("json")
           && Number(response.headers.get("content-length") ?? "0") <= 4_096) {
         const raw = await response.text();
-        if (raw.length <= 4_096 && apiFailureCode(parseResponseJson(raw, response.status)) === "unauthorized") {
-          throw new MobileApiError("Сессия истекла. Войдите снова.", 401, true);
+        if (raw.length <= 4_096 && apiFailureCode(parseResponseJson(raw, response.status, this.locale())) === "unauthorized") {
+          throw new MobileApiError(this.localize("Сессия истекла. Войдите снова.", "Your session expired. Sign in again."), 401, true);
         }
       }
       if (!response.ok || !response.body || !contentType.startsWith("text/event-stream") || response.redirected) {
         await response.body?.cancel().catch(() => {});
-        throw new MobileApiError("Канал событий недоступен", response.status);
+        throw new MobileApiError(this.localize("Канал событий недоступен", "The event stream is unavailable."), response.status);
       }
       return response.body;
     } catch (error) {
@@ -240,7 +247,7 @@ export class MobileApiClient {
   private headers(signed: SignedRequest, accessToken: string | null): Record<string, string> {
     return {
       Accept: "application/json",
-      "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+      "Accept-Language": this.locale() === "en" ? "en-US,en;q=0.9,ru;q=0.8" : "ru-RU,ru;q=0.9,en;q=0.8",
       "User-Agent": `LevikVPN-macOS/${this.version}`,
       "X-Levik-App-Version": this.version,
       "X-Levik-Client": `macos/${this.version}`,
@@ -261,7 +268,7 @@ export class MobileApiClient {
   ): Promise<Response> {
     let origin: URL;
     try { origin = await this.endpoints.resolve(); }
-    catch { throw new MobileApiError("Не удалось связаться с Levik VPN"); }
+    catch { throw new MobileApiError(this.localize("Не удалось связаться с Levik VPN", "Could not reach Levik VPN.")); }
     const url = new URL(path, origin);
     if (url.origin !== origin.origin) throw new Error("Cross-origin API request rejected");
     const hasBody = method === "POST" || method === "PUT";
@@ -284,29 +291,29 @@ export class MobileApiClient {
       const response = await fetch(url, requestInit);
       const maxResponseBytes = path === "/api/mobile/v1/tunnel-profile" ? 36 * 1024 * 1024 : 4 * 1024 * 1024;
       const contentLength = Number(response.headers.get("content-length") ?? "0");
-      if (contentLength > maxResponseBytes) throw new InvalidApiResponse("Ответ API слишком большой", response.status);
+      if (contentLength > maxResponseBytes) throw new InvalidApiResponse(this.localize("Ответ API слишком большой", "The API response was too large."), response.status);
       const contentType = response.headers.get("content-type") ?? "";
       if (response.redirected || (response.status >= 300 && response.status < 400) || !contentType.toLowerCase().includes("json")) {
-        throw new InvalidApiResponse("API вернул неожиданный формат", response.status);
+        throw new InvalidApiResponse(this.localize("API вернул неожиданный формат", "The server returned an unsupported response."), response.status);
       }
       const raw = await response.text();
-      if (Buffer.byteLength(raw) > maxResponseBytes) throw new InvalidApiResponse("Ответ API слишком большой", response.status);
-      const decoded = parseResponseJson(raw, response.status);
+      if (Buffer.byteLength(raw) > maxResponseBytes) throw new InvalidApiResponse(this.localize("Ответ API слишком большой", "The API response was too large."), response.status);
+      const decoded = parseResponseJson(raw, response.status, this.locale());
       if (!response.ok) {
         const code = apiFailureCode(decoded);
         if (!code) {
           const fallback = `http_${response.status}`;
-          throw new InvalidApiResponse(apiErrorMessage(fallback), response.status, false, fallback);
+          throw new InvalidApiResponse(apiErrorMessage(fallback, this.locale()), response.status, false, fallback);
         }
-        throw new MobileApiError(apiErrorMessage(code), response.status, code === "unauthorized", code);
+        throw new MobileApiError(apiErrorMessage(code, this.locale()), response.status, code === "unauthorized", code);
       }
-      if (!isRecord(decoded) || decoded.ok !== true) throw new InvalidApiResponse("API отклонил ответ", response.status);
+      if (!isRecord(decoded) || decoded.ok !== true) throw new InvalidApiResponse(this.localize("API отклонил ответ", "The server rejected the request."), response.status);
       return decoded as Response;
     } catch (error) {
       if (!(error instanceof MobileApiError) || error instanceof InvalidApiResponse) this.endpoints.invalidate(origin);
       if (error instanceof MobileApiError) throw error;
-      if ((error as Error).name === "AbortError") throw new MobileApiError("Превышено время ожидания сети");
-      throw new MobileApiError("Не удалось связаться с Levik VPN");
+      if ((error as Error).name === "AbortError") throw new MobileApiError(this.localize("Превышено время ожидания сети", "The network request timed out."));
+      throw new MobileApiError(this.localize("Не удалось связаться с Levik VPN", "Could not reach Levik VPN."));
     } finally {
       clearTimeout(timeout);
       body.fill(0);
@@ -316,11 +323,11 @@ export class MobileApiClient {
 
 class InvalidApiResponse extends MobileApiError {}
 
-function parseResponseJson(raw: string, status: number): unknown {
+function parseResponseJson(raw: string, status: number, locale: DesktopLocale): unknown {
   try {
     return JSON.parse(raw);
   } catch {
-    throw new InvalidApiResponse("API вернул повреждённый JSON", status);
+    throw new InvalidApiResponse(locale === "en" ? "The API response contained invalid JSON." : "API вернул повреждённый JSON", status);
   }
 }
 
@@ -333,33 +340,6 @@ export function isAuthenticationRejected(error: unknown): boolean {
   return error instanceof MobileApiError && error.authenticationRejected;
 }
 
-function apiErrorMessage(code: string): string {
-  const known: Readonly<Record<string, string>> = {
-    device_limit_reached: "Достигнут лимит устройств. Откройте управление подпиской и отвяжите старое устройство.",
-    subscription_not_found: "Подписка не найдена",
-    subscription_inactive: "Подписка неактивна или истекла",
-    unauthorized: "Сессия истекла. Войдите снова.",
-    invalid_activation_code: "Проверьте код активации",
-    activation_not_found: "Код активации не найден или срок его действия истёк",
-    pairing_expired: "Код не найден или устарел. Обновите QR-код на устройстве, где вы уже вошли.",
-    pairing_used: "Этот код уже использован. Создайте новый на устройстве, где вы уже вошли.",
-    pairing_not_found: "QR-код больше не действует. Создайте новый.",
-    pairing_unavailable: "Вход по QR-коду сейчас недоступен. Попробуйте позже.",
-    rate_limited: "Слишком много попыток. Попробуйте позже.",
-    drop_unavailable: "Передача файлов сейчас недоступна. Попробуйте позже.",
-    subscription_required: "Для передачи файлов нужна активная подписка.",
-    device_not_found: "Устройство не найдено в аккаунте.",
-    device_not_ready: "Устройство сейчас не может принять файлы: откройте на нём Levik VPN.",
-    upgrade_required: "Обновите Levik на устройстве получателя для передачи с выбором маршрута.",
-    relay_limits: "Через сервер можно передать до 20 файлов и 2 ГБ. Используйте локальную сеть.",
-    device_busy: "Одно из устройств уже передаёт файлы. Дождитесь окончания.",
-    quota_exceeded: "Дневной лимит передачи через сервер (20 ГБ) исчерпан. Он обновится завтра.",
-    transfer_not_found: "Передача не найдена.",
-    transfer_ended: "Передача уже завершена.",
-    invalid_action: "Это действие сейчас недоступно.",
-  };
-  return known[code] ?? code;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

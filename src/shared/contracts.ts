@@ -1,6 +1,8 @@
+import type { HotSwitchSnapshot } from "../desktop-core/shared/hotSwitch";
 import { DESKTOP_IPC } from "../desktop-core/shared/ipc";
 import type { DailyTraffic } from "../desktop-core/shared/contracts";
-import type { DesktopLocale } from "../desktop-core/shared/locale";
+import type { DesktopUpdateChannel } from "../desktop-core/shared/contracts";
+import type { DesktopLanguage, DesktopLocale } from "../desktop-core/shared/locale";
 import type { GuestSnapshot } from "./sharing";
 import type { ServiceRouteStatus } from "./serviceRoutes";
 import type { DropAnswer, DropControl, DropSnapshot } from "./drop";
@@ -117,6 +119,9 @@ export interface TunnelServer {
 }
 
 export interface AppSettings {
+  language?: DesktopLanguage;
+  updateChannel?: DesktopUpdateChannel;
+  advancedMode?: boolean;
   routingMode: RoutingMode;
   automaticServer: boolean;
   autoReconnect: boolean;
@@ -150,7 +155,7 @@ export interface AppSettings {
   sleepAtHome: boolean;
 }
 
-export interface AppSnapshot {
+export interface AppSnapshot extends HotSwitchSnapshot {
   guest?: GuestSnapshot | null;
   serviceRoutes?: ServiceRouteStatus | null;
   serviceRouteNotice?: string | null;
@@ -334,7 +339,4 @@ export interface LevikDesktopApi {
 
 export const IPC = {
   ...DESKTOP_IPC,
-  connectGuest: "levik:guest-connect",
-  disconnectGuest: "levik:guest-disconnect",
-  importGuestInvite: "levik:guest-import",
 } as const;

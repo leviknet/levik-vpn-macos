@@ -106,7 +106,7 @@ export class ServiceRouteSession {
     this.cancelManualSelection();
     return await this.changeAutomaticMode(enabled);
   }
-  private cancelManualSelection(): void {
+  cancelManualSelection(): void {
     this.manualEpoch++; this.manualAbort?.abort(); this.manualAbort = null;
   }
   private async changeAutomaticMode(enabled: boolean): Promise<boolean> {

@@ -1,3 +1,4 @@
+import { canManualHotSwitch, mainServerSourceKey, selectMain } from "../desktop-core/main/vpn/manualHotSwitch";
 import { GuestConnection } from "./vpn/guestConnection";
 import { guestInterface, parseGuestInvitation } from "./vpn/guestSession";
 import { ServiceRouteState } from "./vpn/serviceRouteState";
@@ -7,7 +8,7 @@ import { app, net } from "electron";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { platform, release } from "node:os";
-import type { DesktopLocale } from "../desktop-core/shared/locale";
+import { preferredDesktopLocale, type DesktopLocale } from "../desktop-core/shared/locale";
 import { nativeMessages } from "./nativeLocale";
 import type {
   AccountSummary,
@@ -202,6 +203,9 @@ const ENDPOINTS_RETRY_MS = 60_000;
 const HOME_ROAD_REFRESH_MS = 6 * 60 * 60_000;
 
 const DEFAULT_SETTINGS: AppSettings = {
+  language: "auto",
+  updateChannel: "stable",
+  advancedMode: false,
   routingMode: "global",
   automaticServer: true,
   autoReconnect: true,
@@ -237,7 +241,7 @@ type PersistedSettings = Partial<AppSettings> & {
 };
 
 export class AppController extends EventEmitter<AppControllerEvents> {
-  private readonly secureStore = new SecureStore();
+  private readonly secureStore = new SecureStore((name) => this.addLog(`Защищённое хранилище: файл ${name} повреждён и сброшен`));
   private readonly serviceRouteState = new ServiceRouteState(this.secureStore);
   private readonly xray = new XrayManager();
   private readonly dnsLeakProtection = new DnsLeakProtection();
@@ -286,6 +290,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   private reconnectAttempts = 0;
   private lastConfig: Record<string, unknown> | null = null;
   private manualSelection = 0;
+  private manualServerWrite = Promise.resolve();
   private readonly installedMainSources = new WeakMap<Record<string, unknown>, ReadonlyMap<string, string>>();
   private lastTuic: TuicEndpoint | undefined;
   private lastTrustTunnel: TunnelServer["trustTunnel"];
@@ -426,11 +431,10 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     homeRoad: null,
   };
 
-  private readonly noticeCopy: ReturnType<typeof nativeMessages>["notices"];
+  private get noticeCopy() { return nativeMessages(this.uiLocale()).notices; }
 
   constructor(private readonly locale: DesktopLocale = "ru") {
     super();
-    this.noticeCopy = nativeMessages(locale).notices;
     this.xray.serviceRoutes.configureSmartAuto({
       controls: () => {
         const disabled = this.disabledProtocols();
@@ -452,7 +456,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       this.patch({ homeRoad: this.homeRoadSnapshot() });
     });
     try {
-      this.updater = new AppUpdater(() => releaseInstallId(this.identity.deviceId()));
+      this.updater = new AppUpdater(() => releaseInstallId(this.identity.deviceId()), () => this.uiLocale(), () => this.state.settings.updateChannel ?? "stable");
       this.updater.on("changed", (update) => this.patch({ update }));
       this.updater.on("available", (version) => {
         if (this.state.settings.autoInstallUpdates) this.preloadUpdate();
@@ -462,6 +466,10 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       this.updater = null;
       this.state.update = { status: "error", version: null, progress: null, message: `Модуль обновлений недоступен: ${messageOf(error)}` };
     }
+  }
+
+  uiLocale(): DesktopLocale {
+    return preferredDesktopLocale(this.state.settings.language, this.locale);
   }
 
   async initialize(): Promise<void> {
@@ -476,6 +484,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       new RequestSigner(this.identity),
       app.getVersion(),
       () => this.endpointsStore.refresh(ENDPOINTS_RETRY_MS),
+      () => this.uiLocale(),
     );
     this.bindCoreEvents();
     this.liveEvents = new LiveEvents(
@@ -488,7 +497,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       secrets: this.secureStore,
       statePath: join(app.getPath("userData"), "levikdrop", "state.json"),
       platform: "macos",
-      locale: this.locale,
+      locale: this.uiLocale(),
       defaultFolder: app.getPath("downloads"),
       markDownloaded,
       errorCode: (error) => error instanceof MobileApiError ? error.code ?? (error.status ? `http_${error.status}` : null) : null,
@@ -516,7 +525,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     if (recoveredKillSwitch && !this.state.settings.killSwitch) {
       await this.killSwitch.disable();
     } else if (recoveredKillSwitch) {
-      this.patch({ status: "error", statusDetail: "Kill Switch сохраняет защиту после завершения приложения. Подключитесь или отключите VPN." });
+      this.patch({ status: "error", statusDetail: this.uiText("Kill Switch сохраняет защиту после завершения приложения. Подключитесь или отключите VPN.", "Kill Switch is protecting traffic after the app closed. Connect or disconnect the VPN.") });
     }
     this.startKillSwitchHealthMonitor();
     this.profile = await this.loadProfile();
@@ -575,14 +584,21 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   snapshot(): AppSnapshot {
-    const snapshot = structuredClone(this.state);
+    const routes = this.xray.serviceRoutes;
+    const connected = this.state.status === "connected" && this.xray.isRunning();
+    const hotSwitchServerIds = connected ? (routes?.selectableMainIds ?? []).filter((id) => this.canManualHotSwitch(id)) : [];
+    const hotSwitch = connected && routes?.mainSelectionCertain === false ? {
+      phase: "uncertain" as const, targetServerId: this.state.hotSwitch?.targetServerId ?? this.state.selectedServerId ?? "",
+      message: this.uiText("Не удалось подтвердить маршрут. Переподключитесь или повторите выбор.", "Could not confirm the route. Reconnect or try selecting it again."),
+    } : connected ? this.state.hotSwitch ?? null : null;
+    const snapshot = structuredClone({ ...this.state, hotSwitch, hotSwitchServerIds });
     for (const server of snapshot.servers) delete server.trustTunnel;
     return snapshot;
   }
 
   async beginLogin(): Promise<LoginChallenge> {
-    if (this.guestConnection.active) throw new Error("Сначала завершите гостевой режим.");
-    if (this.state.busy) throw new Error("Дождитесь завершения текущей операции");
+    if (this.guestConnection.active) throw new Error(this.uiText("Сначала завершите гостевой режим.", "End guest mode first."));
+    if (this.state.busy) throw new Error(this.uiText("Дождитесь завершения текущей операции", "Wait for the current operation to finish."));
     let generation = this.loginGeneration;
     this.patch({ busy: true, statusDetail: null });
     try {
@@ -593,11 +609,11 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         ...(isAccountHint(accountHint) ? { accountHint } : {}),
         ...this.deviceRegistration(),
       });
-      if (generation !== this.loginGeneration) throw new Error("Вход отменён");
+      if (generation !== this.loginGeneration) throw new Error(this.uiText("Вход отменён", "Sign-in cancelled."));
       generation = ++this.loginGeneration;
       void this.pollLogin(challenge, generation);
       const verificationUri = challenge.activationUriComplete ?? challenge.verificationUriComplete;
-      if (!verificationUri) throw new Error("Сервер не вернул ссылку авторизации");
+      if (!verificationUri) throw new Error(this.uiText("Сервер не вернул ссылку авторизации", "The server did not return a sign-in link."));
       const telegramUri = challenge.telegramUriComplete;
       return {
         verificationUri,
@@ -627,9 +643,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   /** Signs in with the code a signed-in device shows next to its QR; a computer has no camera to scan it. */
   async signInWithPairingCode(code: string): Promise<void> {
-    if (this.guestConnection.active) throw new Error("Завершите гостевой режим перед входом в аккаунт.");
-    if (this.accessToken) throw new Error("Этот компьютер уже вошёл в аккаунт");
-    if (this.state.busy) throw new Error("Дождитесь завершения текущей операции");
+    if (this.guestConnection.active) throw new Error(this.uiText("Завершите гостевой режим перед входом в аккаунт.", "End guest mode before signing in."));
+    if (this.accessToken) throw new Error(this.uiText("Этот компьютер уже вошёл в аккаунт", "This computer is already signed in."));
+    if (this.state.busy) throw new Error(this.uiText("Дождитесь завершения текущей операции", "Wait for the current operation to finish."));
     const pairingCode = normalizePairingCode(code);
     // A QR sign-in waiting on screen is replaced by this one.
     const generation = ++this.loginGeneration;
@@ -637,9 +653,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     try {
       const response = await this.api.claimDevicePairing({ pairingCode, ...this.deviceRegistration() });
       if (response.state !== "authenticated" || typeof response.accessToken !== "string") {
-        throw new Error("Сервер не подтвердил вход");
+        throw new Error(this.uiText("Сервер не подтвердил вход", "The server did not confirm sign-in."));
       }
-      if (generation !== this.loginGeneration) throw new Error("Вход отменён");
+      if (generation !== this.loginGeneration) throw new Error(this.uiText("Вход отменён", "Sign-in cancelled."));
       await this.completeSignIn(response.accessToken, null, generation);
     } finally {
       if (generation === this.loginGeneration) this.patch({ busy: false });
@@ -711,10 +727,10 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   async selectSubscription(subscriptionId: string): Promise<void> {
-    if (this.guestConnection.active) throw new Error("Сначала завершите гостевой режим.");
+    if (this.guestConnection.active) throw new Error(this.uiText("Сначала завершите гостевой режим.", "End guest mode first."));
     if (this.routeProbeAbort) this.cancelRouteProbes();
     if (!this.state.account?.subscriptions.some((item) => item.uuid === subscriptionId)) {
-      throw new Error("Подписка не найдена");
+      throw new Error(this.uiText("Подписка не найдена", "Subscription not found."));
     }
     const reconnect = this.xray.isRunning();
     if (reconnect) await this.stopTunnelForReplacement();
@@ -731,9 +747,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   async selectServer(serverId: string): Promise<void> {
-    if (this.guestConnection.active) throw new Error("Сначала завершите гостевой режим.");
+    if (this.guestConnection.active) throw new Error(this.uiText("Сначала завершите гостевой режим.", "End guest mode first."));
     const server = this.state.servers.find((item) => item.id === serverId);
-    if (!server) throw new Error("Сервер не найден");
+    if (!server) throw new Error(this.uiText("Сервер не найден", "Server not found."));
     this.assertProtocolAllowed(server);
     if (this.routeProbeAbort) this.cancelRouteProbes();
     if (!this.climbingLadder) this.smartLadder.reset();
@@ -741,7 +757,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     if (reconnect) await this.stopTunnelForReplacement();
     try {
       this.state.selectedServerId = serverId;
-      await this.secureStore.put("selected_server", Buffer.from(serverId));
+      await this.persistManualServer(serverId);
       this.emitChanged();
       if (reconnect) await this.connect();
     } catch (error) {
@@ -757,8 +773,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   async chooseCountry(countryCode: string): Promise<void> {
     const servers = countryServers(this.state.servers, countryCode);
-    if (!servers.length) throw new Error("Страна не найдена");
+    if (!servers.length) throw new Error(this.uiText("Страна не найдена", "Country not found."));
     const intent = ++this.manualSelection;
+    this.xray.serviceRoutes?.cancelManualSelection?.();
     const selected = servers.find((server) => server.id === this.state.selectedServerId && !this.isProtocolDisabled(server));
     if (!selected && servers.some((server) => this.state.serverLatencies[server.id] === undefined)) await this.pingServers();
     const best = selected ?? this.bestServer(countryServers(this.state.servers, countryCode));
@@ -766,44 +783,74 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   private async chooseManualServer(serverId: string, intent: number): Promise<void> {
-    if (this.guestConnection.active) throw new Error("Сначала завершите гостевой режим.");
+    if (this.guestConnection.active) throw new Error(this.uiText("Сначала завершите гостевой режим.", "End guest mode first."));
     const server = this.state.servers.find((candidate) => candidate.id === serverId);
-    if (!server) throw new Error("Сервер не найден");
+    if (!server) throw new Error(this.uiText("Сервер не найден", "Server not found."));
     this.assertProtocolAllowed(server);
+    this.xray.serviceRoutes?.cancelManualSelection?.();
     if (this.state.settings.automaticServer) await this.updateSettings({ automaticServer: false });
     if (intent !== this.manualSelection || this.state.settings.automaticServer) return;
     const routes = this.xray.serviceRoutes;
     const config = this.lastConfig;
     const connected = this.state.status === "connected" && this.xray.isRunning();
-    const installed = config && this.installedMainSources.get(config)?.get(serverId) === mainServerSourceKey(server);
     if (serverId === this.state.selectedServerId && (!connected || routes?.mainServerId === serverId)
-      && routes?.mainSelectionCertain !== false) return;
-    if (!connected || !installed || !routes?.canSelectMain?.(serverId) || server.tuic || server.trustTunnel || isHomeRoadServer(server.name) || this.systemAsleep) {
+      && routes?.mainSelectionCertain !== false) { this.patch({ hotSwitch: null }); return; }
+    if (!connected || !routes || !this.canManualHotSwitch(serverId)) {
+      this.patch({ hotSwitch: null });
       await this.selectServer(serverId);
       return;
     }
     const connection = this.connectionIntent;
     if (!this.climbingLadder) this.smartLadder.reset();
-    this.patch({ statusDetail: `Проверяем ${server.name}. Текущее подключение продолжает работать.` });
-    const result = await routes.selectMain(serverId);
+    const preparing = this.uiText(`Проверяем ${server.name}. Текущее подключение продолжает работать.`,
+      `Checking ${server.name}. Your current connection stays active.`);
+    this.patch({ hotSwitch: { phase: "preparing", targetServerId: serverId, message: preparing } });
+    const result = await selectMain(routes, serverId);
     if (intent !== this.manualSelection || connection !== this.connectionIntent || this.lastConfig !== config
       || this.state.status !== "connected" || !this.xray.isRunning()) return;
     if (result.status === "applied") {
       rememberAutomaticMain(config, result.serverId, false);
       this.state.selectedServerId = result.serverId;
-      this.patch({ statusDetail: this.serviceConnectionDetail(server) });
-      await this.secureStore.put("selected_server", Buffer.from(result.serverId)).catch(() => {
-        this.addLog("Маршрут переключён, но сохранить выбор не удалось");
+      const applied = this.uiText(`Новые соединения — через ${server.name}. Ранее открытые могут сохранять прежний выход.`,
+        `New connections use ${server.name}. Existing connections may keep their previous exit.`);
+      this.patch({ statusDetail: this.serviceConnectionDetail(server),
+        hotSwitch: { phase: "applied", targetServerId: result.serverId, message: applied } });
+      await this.persistManualServer(result.serverId).catch(() => {
+        if (intent !== this.manualSelection) return;
+        this.patch({ hotSwitch: { phase: "applied", targetServerId: result.serverId, message: this.uiText(
+          "Маршрут переключён, но сохранить выбор не удалось.",
+          "The route changed, but the selection could not be saved.") } });
       });
       return;
     }
+    if (result.status === "cancelled") { this.patch({ hotSwitch: null }); return; }
     const current = this.activeMainServer() ?? this.selectedServer();
     const uncertain = result.status === "uncertain" || routes.mainSelectionCertain === false;
-    this.patch({ statusDetail: uncertain ? "VPN работает, но текущий маршрут не подтверждён."
-      : current ? this.serviceConnectionDetail(current) : null });
-    if (result.status !== "cancelled") throw new Error(uncertain
-      ? "Не удалось подтвердить маршрут. Переподключитесь или повторите выбор."
-      : "Не удалось сменить сервер. Предыдущее подключение сохранено.");
+    const message = uncertain
+      ? this.uiText("Не удалось подтвердить маршрут. Переподключитесь или повторите выбор.", "Could not confirm the route. Reconnect or try selecting it again.")
+      : this.uiText("Не удалось сменить сервер. Предыдущее подключение сохранено.", "Could not switch servers. Your previous connection is still active.");
+    this.patch({ statusDetail: uncertain ? message : current ? this.serviceConnectionDetail(current) : null,
+      hotSwitch: { phase: uncertain ? "uncertain" : "failed", targetServerId: serverId, message } });
+    throw new Error(message);
+  }
+
+  private canManualHotSwitch(serverId: string): boolean {
+    const server = this.state.servers.find((item) => item.id === serverId);
+    if (!server || !this.lastConfig || isHomeRoadServer(server.name) || this.systemAsleep) return false;
+    return canManualHotSwitch(server, this.profile?.servers.find((item) => item.id === serverId),
+      this.installedMainSources.get(this.lastConfig), this.xray.serviceRoutes);
+  }
+
+  private persistManualServer(serverId: string): Promise<void> {
+    const write = this.manualServerWrite.catch(() => {}).then(async () => {
+      if (this.state.selectedServerId === serverId) await this.secureStore.put("selected_server", Buffer.from(serverId));
+    });
+    this.manualServerWrite = write;
+    return write;
+  }
+
+  private uiText(ru: string, en: string): string {
+    return this.uiLocale() === "en" ? en : ru;
   }
 
   /**
@@ -812,6 +859,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
    */
   async selectAutomatic(): Promise<void> {
     this.manualSelection++;
+    this.patch({ hotSwitch: null });
     if (!this.state.settings.automaticServer) await this.updateSettings({ automaticServer: true });
     if (this.xray.isRunning() && this.xray.serviceRoutes?.automaticAvailable) {
       await this.refreshLiveLoad(15_000);
@@ -829,7 +877,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
    */
   async selectCountry(countryCode: string): Promise<void> {
     const servers = countryServers(this.state.servers, countryCode);
-    if (!servers.length) throw new Error("Страна не найдена");
+    if (!servers.length) throw new Error(this.uiText("Страна не найдена", "Country not found."));
     if (servers.some((server) => server.id === this.state.selectedServerId)) return;
     if (servers.some((server) => this.state.serverLatencies[server.id] === undefined)) await this.pingServers();
     const best = this.bestServer(countryServers(this.state.servers, countryCode));
@@ -889,10 +937,10 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     // Profile refresh can invalidate the session. Keep it outside the serialized core lifecycle.
     if (!cached) {
       const subscriptionId = this.state.selectedSubscriptionId;
-      if (!subscriptionId) throw new Error("Выберите активную подписку");
+      if (!subscriptionId) throw new Error(this.uiText("Выберите активную подписку", "Choose an active subscription."));
       await this.loadTunnelProfile(subscriptionId);
       if (intent !== this.connectionIntent || this.guestConnection.active) return;
-      if (!this.hasReusableProfile()) throw new Error("Нет действующего профиля VPN");
+      if (!this.hasReusableProfile()) throw new Error(this.uiText("Нет действующего профиля VPN", "There is no valid VPN profile."));
     }
     if (!this.state.settings.automaticServer && this.state.selectedServerId === EXTERNAL_AUTO_ID && !await this.selectExternalRoute()) return;
     const newAutomaticSession = this.state.settings.automaticServer && !this.telemetry.active;
@@ -912,7 +960,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     }
     if (intent !== this.connectionIntent) return;
     let server = this.selectedServer();
-    if (!server || !this.profile) throw new Error("Выберите VPN-сервер");
+    if (!server || !this.profile) throw new Error(this.uiText("Выберите VPN-сервер", "Choose a VPN server."));
     if (!this.telemetry.active) {
       // Start these before the helper changes the default route without waiting for replies.
       void this.telemetry.prepareNetwork();
@@ -925,7 +973,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     const failed = new Set<string>();
     for (;;) {
       this.resetTrafficStats();
-      this.patch({ status: "connecting", statusDetail: `Подключение через ${server.name}…`, busy: true, downloadBytes: 0, uploadBytes: 0 });
+      this.patch({ status: "connecting", statusDetail: this.uiText(`Подключение через ${server.name}…`, `Connecting through ${server.name}…`), busy: true, downloadBytes: 0, uploadBytes: 0 });
       const progress = this.recordAttempt(server, this.nextAttemptCause);
       this.nextAttemptCause = "reconnect";
       try {
@@ -994,7 +1042,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   async pauseVpn(minutes: 15 | 60): Promise<void> {
     if (this.guestConnection.active || this.state.status !== "connected" || this.state.pauseUntil) {
-      throw new Error("Пауза доступна для активного VPN-подключения.");
+      throw new Error(this.uiText("Пауза доступна для активного VPN-подключения.", "Connect the VPN before pausing it."));
     }
     const until = Date.now() + minutes * 60_000;
     this.patch({ pauseUntil: until });
@@ -1058,7 +1106,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       this.patch({ status: "disconnected", statusDetail: null, sessionStartedAt: null });
       return;
     }
-    this.patch({ status: "disconnecting", statusDetail: "Отключение…" });
+    this.patch({ status: "disconnecting", statusDetail: this.uiText("Отключение…", "Disconnecting…") });
     try {
       await this.xray.stop();
     } finally {
@@ -1076,19 +1124,26 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   /** Settings changed here ("user") or by another device of the account ("sync"). */
   async updateSettings(patch: Partial<AppSettings>, origin: "user" | "sync" = "user"): Promise<void> {
-    if (this.guestConnection.active) { if (origin === "sync") return; throw new Error("Настройки обычного VPN доступны после завершения гостевого режима."); }
+    if (this.guestConnection.active) { if (origin === "sync") return; throw new Error(this.uiText("Настройки обычного VPN доступны после завершения гостевого режима.", "End guest mode to change your VPN settings.")); }
     this.invalidateRouteMeasurements();
     const previous = this.state.settings;
     const next = validateSettings({ ...previous, ...patch });
+    if (next.updateChannel !== previous.updateChannel && this.updater && !this.updater.canChangeChannel()) {
+      throw new Error(this.uiText("Дождитесь завершения обновления.", "Wait for the current update to finish."));
+    }
     const reconnect = this.xray.isRunning() && affectsTunnel(previous, next);
     this.state.settings = next;
+    if (previous.language !== next.language && this.state.status === "connected" && !this.state.hotSwitch) {
+      this.state.statusDetail = this.serviceConnectionDetail(this.selectedServer());
+    }
     if (previous.automaticServer !== next.automaticServer) {
       await this.xray.serviceRoutes?.setAutomaticEnabled?.(next.automaticServer);
       const installed = this.xray.serviceRoutes?.mainServerId;
       if (installed) rememberAutomaticMain(this.lastConfig, installed, next.automaticServer);
     }
     await this.secureStore.put("settings", Buffer.from(JSON.stringify(serializeSettings(next))));
-    if (next.autoInstallUpdates && !previous.autoInstallUpdates) this.preloadUpdate();
+    if (next.updateChannel !== previous.updateChannel) void this.updater?.checkNewChannel();
+    if (next.autoInstallUpdates && !previous.autoInstallUpdates && next.updateChannel === previous.updateChannel) this.preloadUpdate();
     this.applyLoginItemSettings();
     this.emitChanged();
     if (origin === "user") await this.recordSyncedChanges(previous, next);
@@ -1175,16 +1230,16 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   async revokeDevice(subscriptionId: string, deviceId: string): Promise<void> {
     const subscription = this.state.account?.subscriptions.find((item) => item.uuid === subscriptionId);
-    if (!subscription || !subscription.devices.items.some((item) => item.id === deviceId)) throw new Error("Устройство не найдено");
-    if (!subscription.actions.revokeDevice) throw new Error("Отзыв устройства недоступен для этой подписки");
-    if (deviceId === this.identity.deviceId()) throw new Error("Нельзя отвязать текущее устройство");
+    if (!subscription || !subscription.devices.items.some((item) => item.id === deviceId)) throw new Error(this.uiText("Устройство не найдено", "Device not found."));
+    if (!subscription.actions.revokeDevice) throw new Error(this.uiText("Отзыв устройства недоступен для этой подписки", "This subscription does not allow removing devices."));
+    if (deviceId === this.identity.deviceId()) throw new Error(this.uiText("Нельзя отвязать текущее устройство", "You cannot unlink the current device."));
     await this.withSession((token) => this.api.revokeDevice(token, subscriptionId, deviceId));
     await this.refreshAccount();
   }
 
   async setSubscriptionShield(subscriptionId: string, enabled: boolean): Promise<void> {
     const subscription = this.state.account?.subscriptions.find((item) => item.uuid === subscriptionId);
-    if (!subscription?.shield.supported) throw new Error("Levik Shield недоступен для этой подписки");
+    if (!subscription?.shield.supported) throw new Error(this.uiText("Levik Shield недоступен для этой подписки", "Levik Shield is unavailable for this subscription."));
     await this.withSession((token) => this.api.setSubscriptionShield(token, subscriptionId, enabled));
     await this.refreshAccount();
   }
@@ -1227,7 +1282,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   async dismissAnnouncement(id: string): Promise<void> {
-    if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error("Сообщение не найдено");
+    if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error(this.uiText("Сообщение не найдено", "Announcement not found."));
     await this.notices.dismiss(id);
     this.patch({ announcements: this.announcements() });
   }
@@ -1255,12 +1310,12 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   checkForUpdates(): Promise<void> {
-    if (!this.updater) throw new Error("Модуль обновлений недоступен");
+    if (!this.updater) throw new Error(this.uiText("Модуль обновлений недоступен", "The app updater is unavailable."));
     return this.updater.check(false);
   }
 
   downloadUpdate(): Promise<void> {
-    if (!this.updater) throw new Error("Модуль обновлений недоступен");
+    if (!this.updater) throw new Error(this.uiText("Модуль обновлений недоступен", "The app updater is unavailable."));
     return this.updater.download();
   }
 
@@ -1289,7 +1344,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   async installUpdate(): Promise<void> {
-    if (!this.updater) throw new Error("Модуль обновлений недоступен");
+    if (!this.updater) throw new Error(this.uiText("Модуль обновлений недоступен", "The app updater is unavailable."));
     const update = this.updater.snapshot();
     if (update.status === "downloaded" && update.version) {
       const news = { version: update.version, title: update.releaseTitle ?? null, notes: update.releaseNotes ?? null };
@@ -1318,20 +1373,20 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       });
       if (healthy) return;
       if (this.xray.serviceRoutes?.smartAutoActive && this.xray.isRunning()) {
-        this.patch({ statusDetail: "Smart Auto временно недоступен. Текущее подключение сохранено." });
+        this.patch({ statusDetail: this.uiText("Smart Auto временно недоступен. Текущее подключение сохранено.", "Smart Auto is temporarily unavailable. Your current connection stays active.") });
         void this.xray.serviceRoutes.refreshAutomatic();
         return;
       }
       const config = this.lastConfig;
       if (!config || !["connected", "reconnecting"].includes(this.state.status)) return;
-      this.patch({ status: "reconnecting", statusDetail: "Восстановление после сна или разблокировки…" });
+      this.patch({ status: "reconnecting", statusDetail: this.uiText("Восстановление после сна или разблокировки…", "Restoring the connection after wake or unlock…") });
       progress = this.recordRecoveryAttempt("resume");
       if (this.state.settings.preventDnsLeaks) await this.dnsLeakProtection.enable();
       progress?.reach("core", "core_start_failed");
       await this.startXray(config);
       this.lockdownActive = false;
       this.reconnectAttempts = 0;
-      this.patch({ status: "connected", statusDetail: "Защищённое соединение восстановлено" });
+      this.patch({ status: "connected", statusDetail: this.uiText("Защищённое соединение восстановлено", "Secure connection restored.") });
       this.recordConnected();
     })().catch((error: unknown) => {
       progress?.fail(error);
@@ -1392,11 +1447,11 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         intervalSeconds = clamp(status.pollIntervalSeconds ?? intervalSeconds, 2, 10);
         if (status.state === "pending") continue;
         if (status.state === "declined") {
-          this.patch({ statusDetail: "Вход отменён: выбрано другое число или нажато «Это не я»" });
+          this.patch({ statusDetail: this.uiText("Вход отменён: выбрано другое число или нажато «Это не я»", "Sign-in was cancelled on the approving device.") });
           return;
         }
         if (status.state !== "authenticated" || !status.accessToken) {
-          this.patch({ statusDetail: status.state === "denied" ? "Вход отклонён" : "Срок входа истёк" });
+          this.patch({ statusDetail: status.state === "denied" ? this.uiText("Вход отклонён", "Sign-in declined.") : this.uiText("Срок входа истёк", "The sign-in request expired.") });
           return;
         }
         await this.completeSignIn(status.accessToken, status.accountHint, generation);
@@ -1405,12 +1460,12 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         this.addLog(`Ожидание входа: ${messageOf(error)}`);
       }
     }
-    if (generation === this.loginGeneration) this.patch({ statusDetail: "Срок входа истёк" });
+    if (generation === this.loginGeneration) this.patch({ statusDetail: this.uiText("Срок входа истёк", "The sign-in request expired.") });
   }
 
   /** Stores the new session and loads the account, whichever way the sign-in came. */
   private async completeSignIn(accessToken: string, accountHint: unknown, generation: number): Promise<void> {
-    if (accessToken.length < 32 || accessToken.length > 4_096) throw new Error("Некорректная сессия");
+    if (accessToken.length < 32 || accessToken.length > 4_096) throw new Error(this.uiText("Некорректная сессия", "Invalid session."));
     await this.drop?.signedOut();
     await this.serviceRouteState.clear();
     this.xray.serviceRoutes?.stop();
@@ -1430,7 +1485,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       this.addLog(`Синхронизация аккаунта: ${messageOf(error)}`);
     }
     this.refreshHomeRoadSoon();
-    this.patch({ statusDetail: "Вход выполнен" });
+    this.patch({ statusDetail: this.uiText("Вход выполнен", "Signed in.") });
   }
 
   private async loadTunnelProfile(subscriptionId: string, background = false): Promise<void> {
@@ -1556,7 +1611,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   /** «Пускать ко мне домой», docs/app-platform.md "Home road". */
   async setHomeRoad(enabled: boolean): Promise<void> {
-    if (this.guestConnection.active) throw new Error("Сначала завершите гостевой режим.");
+    if (this.guestConnection.active) throw new Error(this.uiText("Сначала завершите гостевой режим.", "End guest mode first."));
     const task = this.homeRoadChain.then(async () => {
       const key = enabled ? (await this.homeRoadKey()).publicKey : null;
       const response = await this.withSession((token) => this.api.setRoadExit(token, key));
@@ -1735,11 +1790,11 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   private serviceConnectionDetail(server: TunnelServer | null): string {
-    if (!this.xray.serviceRoutes?.active) return `Защищено через ${server?.name ?? "VPN"}`;
+    if (!this.xray.serviceRoutes?.active) return this.uiText(`Защищено через ${server?.name ?? "VPN"}`, `Protected through ${server?.name ?? "VPN"}`);
     const actual = this.activeMainServer();
-    if (this.xray.serviceRoutes.smartAutoActive && !this.xray.serviceRoutes.policyActive) return `Защищено через ${actual?.name ?? server?.name ?? "VPN"}`;
-    return actual ? `Основной VPN: ${actual.name}. Сервисные маршруты применяются отдельно.`
-      : "Основной выход недоступен. Состояние отдельных маршрутов — в «Моих правилах».";
+    if (this.xray.serviceRoutes.smartAutoActive && !this.xray.serviceRoutes.policyActive) return this.uiText(`Защищено через ${actual?.name ?? server?.name ?? "VPN"}`, `Protected through ${actual?.name ?? server?.name ?? "VPN"}`);
+    return actual ? this.uiText(`Основной VPN: ${actual.name}. Сервисные маршруты применяются отдельно.`, `Main VPN: ${actual.name}. Service routes apply separately.`)
+      : this.uiText("Основной выход недоступен. Состояние отдельных маршрутов — в «Моих правилах».", "The main VPN exit is unavailable. Check My rules for individual routes.");
   }
 
   private disabledProtocols(): ReadonlySet<string> {
@@ -1818,7 +1873,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   private serviceProfileFor(server: TunnelServer): PreparedTunnelProfile {
-    if (!this.profile) throw new Error("Профиль не загружен");
+    if (!this.profile) throw new Error(this.uiText("Профиль не загружен", "The VPN profile has not been loaded."));
     const profile = { ...this.profile };
     if (server.id.startsWith("external:")) { delete profile.serviceRoutes; return { ...profile, servers: [server] }; }
     if (!profile.serviceRoutes && !this.serviceRouteState.enrolled(profile.subscriptionId)) return profile;
@@ -1852,7 +1907,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         { address: endpoint.host, port: endpoint.port,
           protocol: "tuic" in server && server.tuic ? "tuic" : String(server.outbound.protocol) });
       if (!isCurrent()) return false;
-      if (response.ok !== true || typeof response.applicable !== "boolean") throw new Error("Некорректный ответ политики");
+      if (response.ok !== true || typeof response.applicable !== "boolean") throw new Error(this.uiText("Некорректный ответ политики", "The server returned an invalid routing policy."));
       if (!response.applicable) {
         await this.serviceRouteState.classified(profile.subscriptionId, key, false);
         if (!isCurrent()) return false;
@@ -1863,7 +1918,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         return false;
       }
       const policy = parseServiceRoutePolicy(response.profile);
-      if (!policy || !serviceExitForServer(policy, server)) throw new Error("Политика сервисных маршрутов не получена");
+      if (!policy || !serviceExitForServer(policy, server)) throw new Error(this.uiText("Политика сервисных маршрутов не получена", "The server did not return the service routing policy."));
       await this.serviceRouteState.classified(profile.subscriptionId, key, true);
       if (!isCurrent()) return false;
       this.serviceRouteState.propose(profile.subscriptionId, policy);
@@ -1969,7 +2024,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     try {
       await connecting;
       if (this.connectionIntent !== connectIntent) return;
-      if (this.xray.serviceRoutes?.snapshot?.state === "error") throw new Error("API не подтвердил применение маршрутов");
+      if (this.xray.serviceRoutes?.snapshot?.state === "error") throw new Error(this.uiText("API не подтвердил применение маршрутов", "The server did not confirm the new routes."));
     } catch (error) {
       if (this.connectionIntent !== connectIntent) return;
       this.serviceRouteState.discard(profile.subscriptionId);
@@ -2012,7 +2067,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   async sendDropFiles(deviceId: string, paths: readonly string[]): Promise<void> {
-    if (!this.drop) throw new Error("Передача файлов ещё не готова");
+    if (!this.drop) throw new Error(this.uiText("Передача файлов ещё не готова", "File transfer is not ready yet."));
     await this.drop.send(deviceId, paths);
   }
 
@@ -2037,7 +2092,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     const request = async <Result>(operation: (token: string) => Promise<Result>): Promise<Result> => {
       const owner = this.requireToken();
       const result = await this.withSession(operation);
-      if (this.accessToken !== owner) throw new Error("Сессия передачи файлов изменилась");
+      if (this.accessToken !== owner) throw new Error(this.uiText("Сессия передачи файлов изменилась", "The file transfer session has changed."));
       return result;
     };
     return {
@@ -2079,7 +2134,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   async sendRemoteCommand(deviceId: string, command: RemoteCommand): Promise<void> {
     if (!isRemoteCommand(command)) throw new Error("Неизвестная команда");
     if (!this.state.remote.devices.some((item) => item.deviceId === deviceId && item.remote)) {
-      throw new Error("Устройство недоступно для пульта");
+      throw new Error(this.uiText("Устройство недоступно для пульта", "The device is unavailable for remote control."));
     }
     const reply = command === "collect_diagnostics" ? createReplyKey() : null;
     const response = await this.withSession((token) => this.api.issueCommand(token, deviceId, command, reply?.replyKey ?? null));
@@ -2091,7 +2146,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   /** A diagnostics link opened with this app's key; nothing else can be opened this way. */
   remoteNote(commandId: string): string {
     const link = this.state.remote.notes[commandId];
-    if (!link) throw new Error("Диагностика недоступна");
+    if (!link) throw new Error(this.uiText("Диагностика недоступна", "Diagnostics are unavailable."));
     return link;
   }
 
@@ -2232,12 +2287,12 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   async answerApproval(id: string, number: number | null): Promise<ApprovalAnswerResult> {
     const approval = this.state.pendingApprovals.find((item) => item.id === id);
-    if (!approval || !isApprovalAnswer(approval, number)) throw new Error("Запрос на вход уже обработан или истёк");
+    if (!approval || !isApprovalAnswer(approval, number)) throw new Error(this.uiText("Запрос на вход уже обработан или истёк", "The sign-in request has already been answered or has expired."));
     try {
       const response = await this.withSession((token) => this.api.decideApproval(token, id, number));
       return response.state === "approved" ? "approved" : "declined";
     } catch (error) {
-      if (error instanceof MobileApiError && error.status === 404) throw new Error("Запрос на вход уже обработан или истёк");
+      if (error instanceof MobileApiError && error.status === 404) throw new Error(this.uiText("Запрос на вход уже обработан или истёк", "The sign-in request has already been answered or has expired."));
       throw error;
     } finally {
       this.patch({ pendingApprovals: this.state.pendingApprovals.filter((item) => item.id !== id) });
@@ -2422,7 +2477,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       const seed = compatible(portableSettings(this.state.settings));
       document = parseSettingsDocument(await this.withSession((token) => this.api.updateSettings(token, seed)));
     }
-    if (!document) throw new Error("Сервер вернул некорректные настройки");
+    if (!document) throw new Error(this.uiText("Сервер вернул некорректные настройки", "The server returned invalid settings."));
     this.pendingSync = withoutConfirmed(this.pendingSync, sent);
     if (!this.favoritesJoined) await this.joinFavorites(document.settings.favoriteNodes ?? undefined);
     this.settingsRevision = document.revision;
@@ -2640,7 +2695,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     if (expected) return;
     this.patch({ status: "reconnecting", statusDetail: `Туннель остановлен (код ${code ?? "?"}). Восстановление…` });
     if (!this.state.settings.autoReconnect || !this.lastConfig) {
-      this.patch({ status: "error", statusDetail: "VPN-туннель неожиданно остановлен", sessionStartedAt: null });
+      this.patch({ status: "error", statusDetail: this.uiText("VPN-туннель неожиданно остановлен", "The VPN tunnel stopped unexpectedly."), sessionStartedAt: null });
       this.telemetry.record((session) => session.recovery(this.state.settings.killSwitch ? "lockdown" : "gave_up"));
       void this.telemetry.finish("error", endCode);
       return;
@@ -2659,7 +2714,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       void this.startXray(this.lastConfig).then(() => {
         this.lockdownActive = false;
         this.reconnectAttempts = 0;
-        this.patch({ status: "connected", statusDetail: "Защищённое соединение восстановлено" });
+        this.patch({ status: "connected", statusDetail: this.uiText("Защищённое соединение восстановлено", "Secure connection restored.") });
         this.recordConnected();
       }).catch((error: unknown) => {
         progress?.fail(error);
@@ -2695,7 +2750,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   private async startXray(config: Record<string, unknown>): Promise<void> {
     this.assertTunnelProtocols(config);
-    await this.xray.start(config, this.lastTuic, undefined, this.lastTrustTunnel);
+    await this.xray.start(config, this.lastTuic, undefined, this.lastTrustTunnel, { verifyStartup: true });
     try {
       this.assertTunnelProtocols(config);
       await this.killSwitch.allowTunnel();
@@ -2747,7 +2802,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     this.cancelRouteProbes();
     // Smart Auto's move keeps its own cause, so the session counts it as a failover.
     if (this.nextAttemptCause !== "failover") this.nextAttemptCause = "server_switch";
-    this.patch({ status: "reconnecting", statusDetail: "Применение изменений соединения…" });
+    this.patch({ status: "reconnecting", statusDetail: this.uiText("Применение изменений соединения…", "Applying connection changes…") });
     await this.xray.stop();
     this.lockdownActive = false;
   }
@@ -2765,14 +2820,14 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   private async selectExternalRoute(): Promise<boolean> {
     const profile = this.profile;
-    if (!profile || !profile.externalPool?.servers.length) throw new Error("Нет сохранённого списка безлимитных серверов. Обновите подписку при доступном интернете.");
-    if (profile.subscriptionExpiresAt && Date.parse(profile.subscriptionExpiresAt) <= Date.now()) throw new Error("Срок подписки истёк");
+    if (!profile || !profile.externalPool?.servers.length) throw new Error(this.uiText("Нет сохранённого списка безлимитных серверов. Обновите подписку при доступном интернете.", "No unlimited servers are saved. Refresh the subscription when you are online."));
+    if (profile.subscriptionExpiresAt && Date.parse(profile.subscriptionExpiresAt) <= Date.now()) throw new Error(this.uiText("Срок подписки истёк", "The subscription has expired."));
     const abort = new AbortController();
     this.routeProbeAbort?.abort(); this.routeProbeAbort = abort;
     const intent = this.connectionIntent;
     const saved = this.externalSelected?.id;
     const servers = [...profile.externalPool.servers].sort((a, b) => Number(b.id === saved) - Number(a.id === saved));
-    this.patch({ status: "connecting", busy: true, statusDetail: "Проверяем интернет через безлимитные серверы…" });
+    this.patch({ status: "connecting", busy: true, statusDetail: this.uiText("Проверяем интернет через безлимитные серверы…", "Checking connectivity through unlimited servers…") });
     try {
       const winner = await findExternalServer({ servers, signal: abort.signal,
         progress: (externalPoolProgress) => { if (!abort.signal.aborted) this.patch({ externalPoolProgress }); },
@@ -2785,7 +2840,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         },
       });
       if (abort.signal.aborted || intent !== this.connectionIntent || profile !== this.profile) return false;
-      if (!winner) throw new Error("Проверили сохранённые серверы: ни один не передаёт трафик. Обновите список или повторите позже.");
+      if (!winner) throw new Error(this.uiText("Проверили сохранённые серверы: ни один не передаёт трафик. Обновите список или повторите позже.", "None of the saved servers can carry traffic. Refresh the list or try again later."));
       this.externalSelected = winner;
       return true;
     } catch (error) {
@@ -2912,7 +2967,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       this.addLog(`Smart Auto: сервер ${current.name} перегружен, переключение на ${target.name}`);
       this.nextAttemptCause = "server_switch";
       await this.selectServer(target.id);
-      if (this.state.status === "connected") this.patch({ statusDetail: `Сервер «${current.name}» перегружен. Переключились на «${target.name}»` });
+      if (this.state.status === "connected") this.patch({ statusDetail: this.uiText(`Сервер «${current.name}» перегружен. Переключились на «${target.name}»`, `${current.name} is overloaded. Switched to ${target.name}.`) });
     } catch (error) {
       this.addLog(`Smart Auto: переключение с перегруженного сервера: ${messageOf(error)}`);
     } finally {
@@ -3019,7 +3074,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       report: parseDiagnoseReport(raw),
       now: Date.now(),
     });
-    const summary = diagnosisSummary(verdict, { networkSettings: true });
+    const summary = diagnosisSummary(verdict, { networkSettings: true, locale: this.uiLocale() });
     this.lastDiagnosis = { at: Date.now(), summary };
     this.addLog(`Диагностика: ${summary.verdict}`);
     return summary;
@@ -3173,7 +3228,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         });
       } catch { /* Unsupported candidates keep the established protocol fallback. */ }
     }
-    this.patch({ status: "connecting", statusDetail: "Smart Auto: проверяем маршруты…", busy: true, smartAutoProbing: true });
+    this.patch({ status: "connecting", statusDetail: this.uiText("Smart Auto: проверяем маршруты…", "Smart Auto is checking routes…"), busy: true, smartAutoProbing: true });
     try {
       const measurements = await measureRouteCandidates({ executable: this.xray.executablePath(), candidates, signal: abort.signal });
       if (abort.signal.aborted || this.xray.isRunning() || !sameServers(snapshot, this.state.servers)
@@ -3366,7 +3421,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   private requireToken(): string {
-    if (!this.accessToken) throw new Error("Войдите в Levik Account");
+    if (!this.accessToken) throw new Error(this.uiText("Войдите в Levik Account", "Sign in to Levik Account."));
     return this.accessToken;
   }
 
@@ -3381,7 +3436,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         } catch (cleanupError) {
           this.addLog(`Завершение истёкшей сессии: ${messageOf(cleanupError)}`);
         }
-        if (this.accessToken === token) await this.clearLocalSession("Сессия истекла. Войдите снова.");
+        if (this.accessToken === token) await this.clearLocalSession(this.uiText("Сессия истекла. Войдите снова.", "Your session expired. Sign in again."));
       }
       throw error;
     }
@@ -3434,6 +3489,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       const { status: _status, statusDetail: _detail, busy: _busy, sessionStartedAt: _started, ...other } = patch;
       patch = other;
     }
+    if (patch.status && patch.status !== "connected") patch.hotSwitch = null;
     const statusChanged = patch.status !== undefined && patch.status !== this.state.status;
     if (patch.status && statusChanged && !this.guestConnection.active) {
       const detail = patch.statusDetail ?? null;
@@ -3456,9 +3512,6 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 }
 
 /** A refreshed profile can retain a server ID while changing its credentials. */
-function mainServerSourceKey(server: TunnelServer): string {
-  return createHash("sha256").update(JSON.stringify([server.outbound, server.countryCode])).digest("hex");
-}
 
 interface AttemptProgress {
   readonly code: string;
@@ -3520,6 +3573,9 @@ function validateSettings(value: AppSettings): AppSettings {
   if (!(["system", "dark", "light", "amoled"] as const).includes(value.theme)) throw new Error("Некорректная тема");
   if (typeof value.dnsServer !== "string" || isIP(value.dnsServer) !== 4) throw new Error("Некорректный DNS-сервер");
   return {
+    language: value.language === "en" || value.language === "ru" ? value.language : "auto",
+    updateChannel: value.updateChannel === "beta" ? "beta" : "stable",
+    advancedMode: value.advancedMode === true,
     routingMode: value.routingMode,
     automaticServer: Boolean(value.automaticServer),
     autoReconnect: Boolean(value.autoReconnect),

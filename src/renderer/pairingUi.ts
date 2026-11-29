@@ -58,7 +58,7 @@ function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export function mountPairingUi(host: PairingUiHost, { login, pairing: copy }: Pick<ReturnType<typeof desktopMessages>, "login" | "pairing">): PairingUi {
+export function mountPairingUi(host: PairingUiHost, messages: Pick<ReturnType<typeof desktopMessages>, "login" | "pairing">): PairingUi {
   // Signed out: the code shown by a signed-in device.
   let signInCode = "";
   let signingIn = false;
@@ -114,7 +114,7 @@ export function mountPairingUi(host: PairingUiHost, { login, pairing: copy }: Pi
         return;
       }
       clearTimers();
-      if (next.state === "connected") host.toast(`${next.deviceName ?? copy.device}: ${copy.signedIn}`, "notice");
+      if (next.state === "connected") host.toast(`${next.deviceName ?? messages.pairing.device}: ${messages.pairing.signedIn}`, "notice");
       host.render();
     } catch {
       // A dropped request is retried until the code expires.
@@ -168,7 +168,7 @@ export function mountPairingUi(host: PairingUiHost, { login, pairing: copy }: Pi
     try {
       await host.api.authorizeActivation(activationCode);
       activationCode = "";
-      host.toast(copy.authorized, "notice");
+      host.toast(messages.pairing.authorized, "notice");
     } catch (error) {
       host.toast(errorText(error));
     } finally {
@@ -181,58 +181,58 @@ export function mountPairingUi(host: PairingUiHost, { login, pairing: copy }: Pi
     const { icon, escapeAttribute } = host;
     return `<form class="pairing-code-form" id="pairing-sign-in-form">
       <ol class="pairing-steps">
-        <li>${login.pairingOpen}</li>
-        <li>${login.pairingShow}</li>
-        <li>${login.pairingEnter}</li>
+        <li>${messages.login.pairingOpen}</li>
+        <li>${messages.login.pairingShow}</li>
+        <li>${messages.login.pairingEnter}</li>
       </ol>
-      <label for="pairing-sign-in-code">${login.pairingCode}</label>
+      <label for="pairing-sign-in-code">${messages.login.pairingCode}</label>
       <input id="pairing-sign-in-code" class="pairing-code-input" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="${PAIRING_CODE_LENGTH}" placeholder="XXXX-XXXX-XXXX" value="${escapeAttribute(signInCode)}" ${signingIn ? "readonly" : ""} />
-      <button class="button primary" type="submit" ${signingIn ? "disabled" : ""}>${signingIn ? `<span class="spinner"></span>` : icon("login")} ${login.pairingSubmit}</button>
+      <button class="button primary" type="submit" ${signingIn ? "disabled" : ""}>${signingIn ? `<span class="spinner"></span>` : icon("login")} ${messages.login.pairingSubmit}</button>
     </form>`;
   }
 
   function renderShow(): string {
     const { icon, escapeHtml } = host;
     if (status?.state === "connected") {
-      return `<div class="pairing-result" role="status">${icon("check")}<div><strong>${escapeHtml(status.deviceName ?? copy.device)} ${copy.connected}</strong><span>${copy.ready}</span></div></div>
-        <button class="button" id="device-pairing-create">${icon("qr")} ${copy.connectAnother}</button>`;
+      return `<div class="pairing-result" role="status">${icon("check")}<div><strong>${escapeHtml(status.deviceName ?? messages.pairing.device)} ${messages.pairing.connected}</strong><span>${messages.pairing.ready}</span></div></div>
+        <button class="button" id="device-pairing-create">${icon("qr")} ${messages.pairing.connectAnother}</button>`;
     }
     if (!pairing) {
-      return `<div class="card-caption">${copy.newDeviceHint}</div>
-        <button class="button primary pairing-action" id="device-pairing-create" ${creating ? "disabled" : ""}>${creating ? `<span class="spinner"></span>` : icon("qr")} ${login.showQr}</button>`;
+      return `<div class="card-caption">${messages.pairing.newDeviceHint}</div>
+        <button class="button primary pairing-action" id="device-pairing-create" ${creating ? "disabled" : ""}>${creating ? `<span class="spinner"></span>` : icon("qr")} ${messages.login.showQr}</button>`;
     }
     const expired = status?.state === "expired";
     return `<div class="pairing-show">
-      <div class="pairing-qr ${expired ? "expired" : ""}" role="img" aria-label="${copy.qrLabel}">${pairing.qrSvg}</div>
+      <div class="pairing-qr ${expired ? "expired" : ""}" role="img" aria-label="${messages.pairing.qrLabel}">${pairing.qrSvg}</div>
       <div class="pairing-details">
-        <span class="pairing-label">${copy.orEnter}</span>
-        <strong class="pairing-code" aria-label="${login.codeLabel} ${escapeHtml(pairing.code.split("").join(" "))}">${escapeHtml(pairing.code)}</strong>
+        <span class="pairing-label">${messages.pairing.orEnter}</span>
+        <strong class="pairing-code" aria-label="${messages.login.codeLabel} ${escapeHtml(pairing.code.split("").join(" "))}">${escapeHtml(pairing.code)}</strong>
         <ol class="pairing-steps">
-          <li>${copy.open}</li>
-          <li>${copy.scan}</li>
+          <li>${messages.pairing.open}</li>
+          <li>${messages.pairing.scan}</li>
         </ol>
-        <div class="pairing-status" role="status">${expired ? copy.expired : `${copy.waiting} · <span id="device-pairing-timer">${clock(secondsLeft(pairing.expiresAt))}</span>`}</div>
+        <div class="pairing-status" role="status">${expired ? messages.pairing.expired : `${messages.pairing.waiting} · <span id="device-pairing-timer">${clock(secondsLeft(pairing.expiresAt))}</span>`}</div>
         <div class="pairing-actions">
-          <button class="button" id="device-pairing-create" ${creating ? "disabled" : ""}>${icon("refresh")} ${expired ? copy.newCode : copy.refresh}</button>
-          <button class="button" id="device-pairing-close">${icon("close")} ${copy.hide}</button>
+          <button class="button" id="device-pairing-create" ${creating ? "disabled" : ""}>${icon("refresh")} ${expired ? messages.pairing.newCode : messages.pairing.refresh}</button>
+          <button class="button" id="device-pairing-close">${icon("close")} ${messages.pairing.hide}</button>
         </div>
-        <p class="pairing-warning">${copy.warning}</p>
+        <p class="pairing-warning">${messages.pairing.warning}</p>
       </div>
     </div>`;
   }
 
   function renderEnter(): string {
     const { icon, escapeAttribute } = host;
-    return `<div class="card-caption">${copy.enterHint}</div>
-      <form class="activation-form" id="activation-form"><label for="activation-code">${copy.codeFromNewDevice}</label><div class="activation-controls"><input id="activation-code" type="text" inputmode="text" autocomplete="one-time-code" spellcheck="false" maxlength="${ACTIVATION_CODE_LENGTH}" placeholder="XXXX-XXXX-XXXX-XXXX" value="${escapeAttribute(activationCode)}" ${authorizing ? "readonly" : ""} /><button class="button primary" type="submit" ${authorizing ? "disabled" : ""}>${authorizing ? `<span class="spinner"></span>` : icon("link")} ${copy.authorize}</button></div></form>`;
+    return `<div class="card-caption">${messages.pairing.enterHint}</div>
+      <form class="activation-form" id="activation-form"><label for="activation-code">${messages.pairing.codeFromNewDevice}</label><div class="activation-controls"><input id="activation-code" type="text" inputmode="text" autocomplete="one-time-code" spellcheck="false" maxlength="${ACTIVATION_CODE_LENGTH}" placeholder="XXXX-XXXX-XXXX-XXXX" value="${escapeAttribute(activationCode)}" ${authorizing ? "readonly" : ""} /><button class="button primary" type="submit" ${authorizing ? "disabled" : ""}>${authorizing ? `<span class="spinner"></span>` : icon("link")} ${messages.pairing.authorize}</button></div></form>`;
   }
 
   function renderConnectDevice(): string {
     return `<section class="section card pairing-card" aria-labelledby="pairing-title">
-      <h2 class="card-title" id="pairing-title">${copy.connect}</h2>
-      <div class="pairing-switch" role="group" aria-label="${copy.method}">
-        <button class="${mode === "show" ? "active" : ""}" data-pairing-mode="show" aria-pressed="${mode === "show"}">${login.showQr}</button>
-        <button class="${mode === "enter" ? "active" : ""}" data-pairing-mode="enter" aria-pressed="${mode === "enter"}">${login.enterCode}</button>
+      <h2 class="card-title" id="pairing-title">${messages.pairing.connect}</h2>
+      <div class="pairing-switch" role="group" aria-label="${messages.pairing.method}">
+        <button class="${mode === "show" ? "active" : ""}" data-pairing-mode="show" aria-pressed="${mode === "show"}">${messages.login.showQr}</button>
+        <button class="${mode === "enter" ? "active" : ""}" data-pairing-mode="enter" aria-pressed="${mode === "enter"}">${messages.login.enterCode}</button>
       </div>
       ${mode === "show" ? renderShow() : renderEnter()}
     </section>`;

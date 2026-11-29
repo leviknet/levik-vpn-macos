@@ -199,8 +199,8 @@ export function dropDeviceStatus(device: DropDevice, busy: boolean, locale: Desk
 }
 
 export function mountDropUi(host: DropUiHost): DropUi {
-  const locale = host.locale ?? "ru";
-  const t = dockText[locale];
+  let locale = host.locale ?? "ru";
+  let t = dockText[locale];
   const dock = document.createElement("section");
   dock.className = "drop-dock";
   dock.setAttribute("aria-label", t.transfer);
@@ -251,6 +251,14 @@ export function mountDropUi(host: DropUiHost): DropUi {
   }
 
   function update(): void {
+    const nextLocale = host.locale ?? "ru";
+    if (nextLocale !== locale) {
+      locale = nextLocale;
+      t = dockText[locale];
+      dock.setAttribute("aria-label", t.transfer);
+      pill.setAttribute("aria-label", t.expandTransfer);
+      overlay.setAttribute("aria-label", t.dropRegion);
+    }
     const drop = host.drop();
     const list = drop?.transfers ?? [];
     for (const transfer of list) if (isOpenDropState(transfer.state)) seenOpen.add(transfer.id);

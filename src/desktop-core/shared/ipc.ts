@@ -1,5 +1,8 @@
 export const DESKTOP_IPC = {
   snapshot: "levik:snapshot",
+  connectGuest: "levik:guest-connect",
+  disconnectGuest: "levik:guest-disconnect",
+  importGuestInvite: "levik:guest-import",
   login: "levik:login",
   cancelLogin: "levik:cancel-login",
   logout: "levik:logout",

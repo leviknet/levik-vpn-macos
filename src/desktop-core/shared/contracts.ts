@@ -1,3 +1,5 @@
+export type DesktopUpdateChannel = "stable" | "beta";
+
 /** Fields used by the platform-independent settings and node selection code. */
 export interface PortableAppSettings {
   routingMode: "global" | "bypassRu" | "blockedOnly";

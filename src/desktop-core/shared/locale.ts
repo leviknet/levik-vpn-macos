@@ -1,4 +1,9 @@
 export type DesktopLocale = "ru" | "en";
+export type DesktopLanguage = "auto" | DesktopLocale;
+
+export function preferredDesktopLocale(language: DesktopLanguage | undefined, systemLocale: DesktopLocale): DesktopLocale {
+  return language === "ru" || language === "en" ? language : systemLocale;
+}
 
 export const DESKTOP_LOCALE_ARGUMENT = "--levik-ui-locale=";
 

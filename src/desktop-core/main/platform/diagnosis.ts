@@ -1,3 +1,4 @@
+import type { DesktopLocale } from "../../shared/locale";
 import type { ConnectionStatus, DiagnosisAction, DiagnosisSummary } from "../../shared/contracts";
 import { parseMaintenance, type MaintenanceWindow } from "./maintenance";
 import { parseAdvice, type ProtocolAdvice } from "./remoteConfig";
@@ -215,14 +216,50 @@ const ACTION_LABELS: Record<DiagnosisAction, string> = {
   support: "Создать отчёт",
 };
 
+const EN_ACTION_LABELS: Record<DiagnosisAction, string> = {
+  retry: "Check again",
+  networkSettings: "Open network settings",
+  connect: "Connect VPN",
+  bestServer: "Switch to the best server",
+  servers: "Choose a server",
+  support: "Create a report",
+};
+
+function englishVerdict(result: DiagnosisVerdict, service: string, country: string | null, protocol: string): string {
+  const texts: Record<Verdict, string> = {
+    NO_NETWORK: "This computer is offline. Check your Wi-Fi or Ethernet connection.",
+    CAPTIVE_PORTAL: "This network requires you to sign in. Open a website in your browser, sign in, then connect the VPN.",
+    INTERNET_DOWN: "Your internet connection is down. Check your network or contact your provider.",
+    WHITELISTS: result.provider
+      ? `${result.provider} restricts internet access to approved sites in your area. Choose a Mobile Network server.`
+      : "Your provider restricts internet access to approved sites in your area. Choose a Mobile Network server.",
+    SERVER_DOWN: country
+      ? `The server in ${country} is unavailable. Switch to another server.`
+      : "This server is unavailable. Switch to another server.",
+    PROTOCOL: result.provider
+      ? `${protocol} is currently more reliable on ${result.provider}.`
+      : `${protocol} is currently more reliable on your network.`,
+    VPN_UNREACHABLE: "Your network cannot reach the VPN server. Try the best available server.",
+    VPN_PATH_BROKEN: "The VPN is connected, but this server cannot reach the internet. Switch to another server.",
+    SERVICE_DOWN_EVERYWHERE: `${service} is experiencing a widespread outage.`,
+    SERVICE_RESTRICTED: `${service} is restricted in Russia. It works through the VPN.`,
+    SERVICE_OPERATOR: `${service} is unavailable for many users on ${result.provider ?? "your provider"}. It works through the VPN.`,
+    SERVICE_FAILS_DIRECT: `${service} is unreachable on your connection. Turn on the VPN.`,
+    SERVICE_VIA_VPN: `This VPN server cannot reach ${service}. Switch to another server.`,
+    ALL_OK_VPN_OFF: "Your internet is working. If a site is unavailable, try turning on the VPN.",
+    ALL_OK: "Your internet and VPN are working. If the problem persists, create a report for support.",
+  };
+  return texts[result.verdict];
+}
+
 /** The sentence and the button; `networkSettings` is left out where the system has no such page. */
 export function diagnosisSummary(
   result: DiagnosisVerdict,
-  { networkSettings }: { networkSettings: boolean },
+  { networkSettings, locale = "ru" }: { networkSettings: boolean; locale?: DesktopLocale },
 ): DiagnosisSummary {
-  const service = result.service ?? "Сервис";
+  const service = result.service ?? (locale === "en" ? "The service" : "Сервис");
   const protocol = result.protocol ? PROTOCOL_NAMES[result.protocol] ?? result.protocol : "";
-  const country = result.country ? countryName(result.country) : null;
+  const country = result.country ? countryName(result.country, locale) : null;
   const texts: Record<Verdict, string> = {
     NO_NETWORK: "Компьютер не подключён к сети. Проверьте Wi-Fi или кабель.",
     CAPTIVE_PORTAL: "Эта сеть просит сначала войти, как в кафе или отеле. Откройте любой сайт в браузере, войдите, затем подключите VPN.",
@@ -247,12 +284,14 @@ export function diagnosisSummary(
     ALL_OK: "Интернет и VPN работают. Если проблема осталась, создайте отчёт для поддержки.",
   };
   const action = result.action === "networkSettings" && !networkSettings ? null : result.action;
-  return { verdict: result.verdict, text: texts[result.verdict], action, actionLabel: action ? ACTION_LABELS[action] : null };
+  const actionLabels = locale === "en" ? EN_ACTION_LABELS : ACTION_LABELS;
+  return { verdict: result.verdict, text: locale === "en" ? englishVerdict(result, service, country, protocol) : texts[result.verdict],
+    action, actionLabel: action ? actionLabels[action] : null };
 }
 
-function countryName(code: string): string {
+function countryName(code: string, locale: DesktopLocale): string {
   try {
-    return new Intl.DisplayNames(["ru"], { type: "region" }).of(code) ?? code;
+    return new Intl.DisplayNames([locale], { type: "region" }).of(code) ?? code;
   } catch {
     return code;
   }

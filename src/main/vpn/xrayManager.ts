@@ -34,7 +34,7 @@ export class XrayManager extends EventEmitter<XrayEvents> {
   private healthFailures = 0;
   private suspended = false;
 
-  async start(config: Record<string, unknown>, tuic?: TuicEndpoint, guestHost?: string, trustTunnel?: TrustTunnelEndpoint): Promise<void> {
+  async start(config: Record<string, unknown>, tuic?: TuicEndpoint, guestHost?: string, trustTunnel?: TrustTunnelEndpoint, { verifyStartup = false } = {}): Promise<void> {
     this.stopping = true;
     this.serviceRoutes.stop();
     this.stopStatsPolling();
@@ -53,7 +53,11 @@ export class XrayManager extends EventEmitter<XrayEvents> {
     this.stopping = false;
     try {
       await this.serviceRoutes.start(config);
-      if (this.serviceRoutes.authentication && !this.serviceRoutes.active && !await this.serviceRoutes.probeCurrent()) throw new Error("Выбранный VPN-сервер не отвечает");
+      if (!this.serviceRoutes.active) {
+        const ready = this.serviceRoutes.authentication ? await this.serviceRoutes.probeCurrent()
+          : !verifyStartup || await isTunnelHealthy({ startup: true, shouldContinue: () => this.running });
+        if (!ready) throw new Error("Выбранный VPN-сервер не отвечает");
+      }
     }
     catch (error) { await this.stop(); throw error; }
     this.startStatsPolling();

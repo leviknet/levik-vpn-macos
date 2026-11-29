@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { app } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { UpdateInfo } from "electron-updater";
+import type { DesktopUpdateChannel } from "../../desktop-core/shared/contracts";
 import { resolveDesktopLocale, type DesktopLocale } from "../../desktop-core/shared/locale";
 import { nativeMessages } from "../../desktop-core/shared/nativeLocale";
 import type { AppSnapshot } from "../../shared/contracts";
@@ -29,8 +30,8 @@ interface AppUpdaterEvents {
 const PERIODIC_CHECK_MS = 4 * 60 * 60_000;
 
 export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
-  private readonly locale = resolveDesktopLocale(app.getPreferredSystemLanguages?.() ?? []);
-  private readonly copy = nativeMessages(this.locale).update;
+  private get locale(): DesktopLocale { return this.getLocale(); }
+  private get copy() { return nativeMessages(this.locale).update; }
   private readonly updateUrlOverride = process.env.LEVIK_UPDATE_URL;
   private checking: Promise<void> | null = null;
   private checkingManaged = false;
@@ -40,7 +41,11 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
   private availableInfo: UpdateInfo | null = null;
   private downloadedUpdate: DownloadedMacUpdate | null = null;
 
-  constructor(private readonly installationId?: () => string) {
+  constructor(
+    private readonly installationId?: () => string,
+    private readonly getLocale = (): DesktopLocale => resolveDesktopLocale(app.getPreferredSystemLanguages?.() ?? []),
+    private readonly getChannel = (): DesktopUpdateChannel => "stable",
+  ) {
     super();
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
@@ -78,10 +83,21 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
     return this.checking;
   }
 
+  canChangeChannel(): boolean {
+    return !this.checking && !this.state.required && !["checking", "downloading", "downloaded", "installing"].includes(this.state.status);
+  }
+
+  async checkNewChannel(): Promise<void> {
+    if (!this.canChangeChannel()) return;
+    this.patch({ status: "idle", version: null, progress: null, message: null, releaseTitle: null, releaseNotes: null });
+    await this.check();
+  }
+
   private async checkFeeds(silent: boolean): Promise<void> {
     const endpoints = serviceEndpoints();
     const mirrors = this.updateUrlOverride ? [] : endpoints.updateOrigins ?? [];
-    if (!this.updateUrlOverride && endpoints.desktopReleaseControl && await this.checkManagedRelease(mirrors)) return;
+    const channel = this.getChannel();
+    if (!this.updateUrlOverride && (endpoints.desktopReleaseControl || channel === "beta") && await this.checkManagedRelease(mirrors, channel)) return;
     const feeds = mirrors.length ? await reachableFeeds(mirrors, STABLE_PATH) : [];
     let error: unknown;
     for (const feed of feeds.length ? feeds : [PRIMARY_FEED]) {
@@ -98,17 +114,23 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
     }
   }
 
-  private async checkManagedRelease(mirrors: readonly string[]): Promise<boolean> {
+  private async checkManagedRelease(mirrors: readonly string[], channel: DesktopUpdateChannel): Promise<boolean> {
     this.checkingManaged = true;
     this.patch({ status: "checking", message: this.copy.checking });
     try {
-      const decision = await releaseDecision(app.getVersion(), this.installationId?.(), this.locale);
-      if (!decision.configured) return false;
+      const decision = await releaseDecision(app.getVersion(), this.installationId?.(), this.locale, channel);
+      if (!decision.configured) {
+        if (channel === "stable" && !this.state.required) return false;
+        if (this.state.required) this.patch({ status: "error", progress: null, message: this.copy.policyUnavailable });
+        else this.showUpToDate(this.copy.noUpdateForDevice);
+        return true;
+      }
       const release = decision.update;
       if (!release) {
         this.showUpToDate(this.copy.noUpdateForDevice);
         return true;
       }
+      if (release.required) this.patch({ version: release.version, required: true, releaseTitle: release.title, releaseNotes: release.notes });
       for (const feed of await reachableFeeds(mirrors, release.feedPath)) {
         try {
           this.setFeed(feed);
@@ -119,10 +141,10 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
           return true;
         } catch { /* Try the next approved feed. */ }
       }
-      this.patch({ status: "error", version: null, progress: null, message: this.copy.filesMissing, required: release.required });
+      this.patch({ status: "error", version: release.version, progress: null, message: this.copy.filesMissing, required: release.required });
       return true;
     } catch {
-      this.patch({ status: "error", version: null, progress: null, message: this.copy.policyUnavailable });
+      this.patch({ status: "error", progress: null, message: this.copy.policyUnavailable });
       return true;
     } finally {
       this.checkingManaged = false;

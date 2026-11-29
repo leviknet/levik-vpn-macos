@@ -1,3 +1,7 @@
+import { countrySwitchLabel, serverSwitchLabel, hotSwitchMessages, renderHotSwitchNotice } from "../desktop-core/renderer/serverSwitchUi";
+import { preferredDesktopLocale } from "../desktop-core/shared/locale";
+import { loadingSkeleton } from "../desktop-core/renderer/loading";
+import { requiredUpdateDialog } from "../desktop-core/renderer/requiredUpdate";
 import { KeyboardNavigation, patchHtml, tabKeyShortcut } from "../desktop-core/renderer/accessibility";
 import { desktopMessages } from "../desktop-core/renderer/locale";
 import { desktopFeatureMessages } from "../desktop-core/renderer/featureLocale";
@@ -17,10 +21,12 @@ import { dropAmountText, dropDeviceStatus, dropFilesText, dropPercent, mountDrop
 import { mountPairingUi } from "./pairingUi";
 
 const SUPPORT_CHAT_URL = "https://t.me/leviksupportbot";
-const desktopLocale = window.levik.locale === "en" ? "en" : "ru";
-const copy = desktopMessages(desktopLocale, "macos");
-const features = desktopFeatureMessages(desktopLocale);
+let desktopLocale = preferredDesktopLocale(undefined, window.levik.locale);
+let copy = desktopMessages(desktopLocale, "macos");
+let features = desktopFeatureMessages(desktopLocale);
 document.documentElement.lang = desktopLocale;
+
+let hotCopy = hotSwitchMessages(desktopLocale);
 
 let state: AppSnapshot | null = null;
 let guestScreenOpen = false;
@@ -76,8 +82,8 @@ const DROP_STALE_MS = 30_000;
 const root = requiredElement("app");
 const trafficRates = new TrafficRates();
 const dropUi = mountDropUi({
-  locale: desktopLocale,
-  drop: () => (state && state.account && state.drop.available && !shouldShowLogin(state) ? state.drop : null),
+  get locale() { return desktopLocale; },
+  drop: () => (state && state.account && state.drop.available && !state.update.required && !shouldShowLogin(state) ? state.drop : null),
   icon,
   busy: (id) => dropBusy.has(id),
   sendingTo: () => dropSendingTo,
@@ -97,7 +103,7 @@ const pairingUi = mountPairingUi({
   toast: (message) => showToast(message),
   pairingVisible: () => Boolean(state && !shouldShowLogin(state) && !state.guest && !guestScreenOpen && activeTab === "profile"),
   listen,
-}, copy);
+}, { get login() { return copy.login; }, get pairing() { return copy.pairing; } });
 
 const keyboard = new KeyboardNavigation(root, (modal) => {
   switch (modal.getAttribute("aria-labelledby")) {
@@ -132,6 +138,7 @@ function render(preserveScroll = true): void {
   }
 }
 
+render();
 void window.levik.snapshot().then((snapshot) => {
   state = snapshot;
   trafficRates.sample(snapshot, performance.now());
@@ -176,12 +183,31 @@ function renderContent(preserveScroll: boolean): void {
   const processScrollTop = preserveScroll ? document.querySelector<HTMLElement>(".process-list")?.scrollTop ?? 0 : 0;
   if (!state) {
     renderedSnapshotKey = null;
-    patchHtml(root, `<main class="login"><div class="spinner" aria-label="${copy.shell.loading}"></div></main>`);
+    patchHtml(root, `<main class="login">${loadingSkeleton(copy.shell.loading, 4)}</main>`);
     return;
   }
+  const nextLocale = preferredDesktopLocale(state.settings.language, window.levik.locale);
+  if (nextLocale !== desktopLocale) {
+    desktopLocale = nextLocale;
+    copy = desktopMessages(desktopLocale, "macos");
+    features = desktopFeatureMessages(desktopLocale);
+    hotCopy = hotSwitchMessages(desktopLocale);
+    maintenanceTime = new Intl.DateTimeFormat(desktopLocale, { hour: "2-digit", minute: "2-digit" });
+    document.documentElement.lang = desktopLocale;
+  }
   document.documentElement.dataset.theme = state.settings.theme;
+  document.documentElement.dataset.advancedMode = String(state.settings.advancedMode === true);
   renderedSnapshotKey = snapshotRenderKey(state);
   dropUi.update();
+  if (state.update.required) {
+    patchHtml(root, requiredUpdateDialog(state.update, copy, escapeHtml));
+    listen(document.getElementById("required-update-button"), "click", () => void run(() => {
+      if (state?.update.status === "downloaded") return window.levik.installUpdate();
+      if (state?.update.status === "available") return window.levik.downloadUpdate();
+      return window.levik.checkForUpdates();
+    }));
+    return;
+  }
   if (state.guest || guestScreenOpen) {
     renderGuestScreen(root, state, "macos", run, () => { guestScreenOpen = false; render(); }, desktopLocale);
     return;
@@ -371,13 +397,16 @@ function renderServers(): string {
   if (!state) return "";
   return `
     <header class="page-header"><div><h1>${copy.servers.title}</h1><div class="subtitle">${copy.servers.subtitle}</div></div><div class="toolbar"><button class="button icon-button ${favoritesOnly ? "active" : ""}" id="favorites-filter-button" aria-label="${copy.servers.favorites}" aria-pressed="${favoritesOnly}">${icon("star")}</button><button class="button icon-button" id="ping-button" aria-label="${copy.servers.ping}">${icon("pulse")}</button><button class="button icon-button" id="refresh-button" aria-label="${copy.servers.refresh}">${icon("refresh")}</button></div></header>
+    <p class="server-switch-explainer" ${state.status === "connected" ? "" : "hidden"}>${hotCopy.hotSwitchHint}</p>
+    <div id="hot-switch-status">${renderHotSwitchNotice(state, desktopLocale, escapeHtml)}</div>
     <label class="server-search"><span>${icon("search")}</span><input id="server-search-input" type="search" aria-label="${copy.servers.searchHint}" aria-keyshortcuts="/" placeholder="${copy.servers.searchHint}" autocomplete="off" value="${escapeAttribute(serverSearchQuery)}" /></label>
     ${state.servers.length ? `<div class="server-list">${autoCard()}${externalPoolCard()}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID), copy.servers.numbered).map(countryCard).join("")}</div><div class="empty card-flat server-empty" hidden>${copy.servers.noResults}</div>` : `<div class="empty card-flat">${copy.servers.empty}</div>`}`;
 }
 
-const maintenanceTime = new Intl.DateTimeFormat(desktopLocale === "en" ? "en-US" : "ru-RU", { hour: "2-digit", minute: "2-digit" });
+let maintenanceTime = new Intl.DateTimeFormat(desktopLocale === "en" ? "en-US" : "ru-RU", { hour: "2-digit", minute: "2-digit" });
 
 /** Node load from the website: free below 0.4, busy below 0.75, crowded above. */
+
 function serverLoadLabel(load: number | undefined): { level: "free" | "busy" | "full"; text: string } | null {
   if (load === undefined) return null;
   if (load < 0.4) return { level: "free", text: copy.servers.load.free };
@@ -387,7 +416,7 @@ function serverLoadLabel(load: number | undefined): { level: "free" | "busy" | "
 
 /** The server picked by hand; null while Smart Auto chooses. */
 function manualServerId(): string | null {
-  return state && !state.settings.automaticServer ? state.selectedServerId : null;
+  return state && !state.settings.automaticServer && state.hotSwitch?.phase !== "uncertain" ? state.selectedServerId : null;
 }
 
 /** «Германия · Франкфурт» for the server Smart Auto is on now. */
@@ -416,7 +445,8 @@ function serverOptions(country: CountryGroup): string {
   return country.nodes.map((node) => {
     const variant = activeVariant(node, state?.selectedServerId ?? null);
     const name = country.nodes.length > 1 ? `${title} · ${node.label}` : title;
-    return `<option value="${escapeAttribute(variant.id)}" ${variant.id === manualServerId() ? "selected" : ""}>${escapeHtml(name)}</option>`;
+    const hint = serverSwitchLabel(state, variant.id, desktopLocale);
+    return `<option value="${escapeAttribute(variant.id)}" ${variant.id === manualServerId() ? "selected" : ""}>${escapeHtml(hint ? `${name} · ${hint}` : name)}</option>`;
   }).join("");
 }
 
@@ -467,7 +497,8 @@ function countryNodeRow(node: CountryServer, countryTitle: string): string {
 /** Protocol, latency and load; HTML. */
 function serverStatus(server: TunnelServer, maintenance: string): string {
   const load = serverLoadLabel(state?.serverLoad[server.id]);
-  return `${escapeHtml(serverProtocol(server))} · ${latencyLabel(state?.serverLatencies[server.id])}${load && !maintenance ? ` · <span class="server-load ${load.level}">${load.text}</span>` : ""}`;
+  const hint = serverSwitchLabel(state, server.id, desktopLocale);
+  return `<span data-technical>${escapeHtml(serverProtocol(server))} · </span>${latencyLabel(state?.serverLatencies[server.id])}${hint ? ` · <span class="server-switch-label">${escapeHtml(hint)}</span>` : ""}${load && !maintenance ? ` · <span class="server-load ${load.level}">${load.text}</span>` : ""}`;
 }
 
 function latencyLabel(latency: number | null | undefined): string {
@@ -489,10 +520,12 @@ function favoriteButton(node: CountryServer, server: TunnelServer): string {
 }
 
 function protocolSwitch(node: CountryServer, server: TunnelServer, title: string): string {
+  if (!state?.settings.advancedMode) return "";
   if (node.variants.length < 2) return "";
   return `<div class="protocol-switch" role="radiogroup" aria-label="${copy.servers.protocol} ${escapeAttribute(title)}">${node.variants.map((variant) => {
     const active = variant.id === server.id;
-    return `<button class="protocol-option ${active ? "active" : ""}" role="radio" aria-checked="${active}" data-server-id="${escapeAttribute(variant.id)}">${escapeHtml(serverProtocolShortLabel(variant))}</button>`;
+    const hint = serverSwitchLabel(state, variant.id, desktopLocale);
+    return `<button class="protocol-option ${active ? "active" : ""}" role="radio" aria-checked="${active}" data-server-id="${escapeAttribute(variant.id)}">${escapeHtml(serverProtocolShortLabel(variant))}${hint ? `<span class="protocol-switch-caption">${escapeHtml(hint)}</span>` : ""}</button>`;
   }).join("")}</div>`;
 }
 
@@ -560,6 +593,9 @@ function renderProfile(): string {
         ${switchSetting(settings.trayIcon, settings.trayIconHelp, "showTrayIcon", state.settings.showTrayIcon)}
         ${switchSetting(settings.telemetry, settings.telemetryHelp, "connectionTelemetry", state.settings.connectionTelemetry)}
         ${selectSetting(settings.theme, settings.themeHelp, "theme", state.settings.theme, [["system",settings.themeSystem],["dark",settings.themeDark],["light",settings.themeLight],["amoled","AMOLED"]])}
+        ${selectSetting(settings.language, settings.languageHelp, "language", state.settings.language ?? "auto", [["auto", settings.languageAuto], ["ru", "Русский"], ["en", "English"]])}
+        ${selectSetting(settings.updateChannel, settings.updateChannelHelp, "update-channel", state.settings.updateChannel ?? "stable", [["stable", settings.updateStable], ["beta", settings.updateBeta]], ["checking", "downloading", "downloaded", "installing"].includes(state.update.status))}
+        ${switchSetting(settings.advancedMode, settings.advancedModeHelp, "advancedMode", state.settings.advancedMode === true)}
         ${updateSetting()}
       </div></section>
     </div>`;
@@ -581,11 +617,11 @@ function renderUpdateNews(): string {
   if (!news || updateNewsDismissed) return "";
   return `<section class="card announcement" aria-labelledby="update-news-title">
     <div class="announcement-copy">
-      <h2 class="card-title" id="update-news-title">Что нового в версии ${escapeHtml(news.version)}</h2>
+      <h2 class="card-title" id="update-news-title">${copy.update.news} ${escapeHtml(news.version)}</h2>
       ${news.title ? `<p class="card-caption"><strong>${escapeHtml(news.title)}</strong></p>` : ""}
       ${news.notes ? `<p class="card-caption">${escapeHtml(news.notes)}</p>` : ""}
     </div>
-    <button class="button icon-button" id="dismiss-update-news" aria-label="Закрыть новости обновления">${icon("close")}</button>
+    <button class="button icon-button" id="dismiss-update-news" aria-label="${copy.update.closeNews}">${icon("close")}</button>
   </section>`;
 }
 
@@ -593,11 +629,11 @@ function renderUpdateNotice(): string {
   const update = state?.update;
   if (!update?.version || !["available", "downloading", "downloaded", "installing"].includes(update.status)) return "";
   const busy = update.status === "downloading" || update.status === "installing";
-  const label = update.status === "downloaded" ? "Установить и перезапустить"
-    : update.status === "downloading" ? `Загрузка ${update.progress ?? 0}%`
-    : update.status === "installing" ? "Установка…" : "Скачать";
+  const label = update.status === "downloaded" ? copy.update.install
+    : update.status === "downloading" ? `${copy.update.downloading} ${update.progress ?? 0}%`
+    : update.status === "installing" ? copy.update.installing : copy.update.download;
   return `<section class="card announcement">
-    <div class="announcement-copy"><h2 class="card-title">${escapeHtml(update.required ? `Требуется обновление до ${update.version}` : update.releaseTitle ?? `Доступна версия ${update.version}`)}</h2>${update.releaseNotes ? `<p class="card-caption">${escapeHtml(update.releaseNotes)}</p>` : ""}</div>
+    <div class="announcement-copy"><h2 class="card-title">${escapeHtml(update.required ? `${copy.update.required} ${update.version}` : update.releaseTitle ?? `${copy.update.available} ${update.version}`)}</h2>${update.releaseNotes ? `<p class="card-caption">${escapeHtml(update.releaseNotes)}</p>` : ""}</div>
     <button class="button primary compact" id="update-button" ${busy ? "disabled" : ""}>${label}</button>
   </section>`;
 }
@@ -606,16 +642,16 @@ function renderAnnouncements(): string {
   if (!state?.announcements.length) return "";
   return state.announcements.map((item) => `<section class="announcement card ${item.level}" role="${item.level === "critical" ? "alert" : "status"}" aria-labelledby="announcement-${escapeAttribute(item.id)}">
     <div class="announcement-copy"><h2 class="card-title" id="announcement-${escapeAttribute(item.id)}">${escapeHtml(item.title)}</h2><p class="card-caption">${escapeHtml(item.body)}</p></div>
-    <div class="announcement-actions">${item.linkUrl ? `<button class="button compact" data-announcement-link="${escapeAttribute(item.linkUrl)}">${icon("external")} Подробнее</button>` : ""}<button class="button icon-button" data-dismiss-announcement="${escapeAttribute(item.id)}" aria-label="Скрыть сообщение">${icon("close")}</button></div>
+    <div class="announcement-actions">${item.linkUrl ? `<button class="button compact" data-announcement-link="${escapeAttribute(item.linkUrl)}">${icon("external")} ${copy.notice.details}</button>` : ""}<button class="button icon-button" data-dismiss-announcement="${escapeAttribute(item.id)}" aria-label="${copy.notice.dismiss}">${icon("close")}</button></div>
   </section>`).join("");
 }
 
 function renderTelemetryNotice(): string {
   if (!state || state.settings.telemetryNoticeShown) return "";
   return `<section class="telemetry-notice card" aria-labelledby="telemetry-notice-title">
-    <div><h2 class="card-title" id="telemetry-notice-title">Помогите сделать подключение стабильнее</h2>
-    <p class="card-caption">Levik VPN может анонимно сообщать, когда подключение не удалось или оборвалось: сервер, протокол, код ошибки и оператор сети. IP-адреса, посещённые сайты и данные аккаунта не отправляются. Изменить решение можно в настройках профиля.</p></div>
-    <div class="telemetry-notice-actions"><button class="button compact" id="telemetry-details-button">${icon("external")} Подробнее</button><button class="button compact" id="telemetry-decline-button">Не отправлять</button><button class="button compact primary" id="telemetry-accept-button">Хорошо</button></div>
+    <div><h2 class="card-title" id="telemetry-notice-title">${copy.notice.telemetryTitle}</h2>
+    <p class="card-caption">${copy.notice.telemetryDescription}</p></div>
+    <div class="telemetry-notice-actions"><button class="button compact" id="telemetry-details-button">${icon("external")} ${copy.notice.details}</button><button class="button compact" id="telemetry-decline-button">${copy.notice.telemetryDecline}</button><button class="button compact primary" id="telemetry-accept-button">${copy.notice.telemetryAccept}</button></div>
   </section>`;
 }
 
@@ -638,7 +674,7 @@ function renderRemoteDevices(): string {
   const remote = state.remote;
   const others = remote.devices.filter((device) => !device.current);
   const list = remote.loadedAt === null
-    ? `<div class="empty">${remoteLoading ? `<span class="spinner"></span> ${features.device.loading}` : features.remote.error}</div>`
+    ? `<div class="empty">${remoteLoading ? loadingSkeleton(features.device.loading) : features.remote.error}</div>`
     : others.length
       ? `<div class="device-list remote-devices">${others.map(remoteDeviceRow).join("")}</div>`
       : `<div class="empty">${features.device.empty}</div>`;
@@ -652,7 +688,7 @@ function renderDrop(): string {
   if (!state?.account || !drop?.available) return "";
   const devices = drop.devices.length
     ? `<div class="device-list drop-devices">${drop.devices.map(dropDeviceRow).join("")}</div>`
-    : `<div class="empty">${drop.loadedAt === null ? `<span class="spinner"></span> ${features.device.loading}` : features.device.empty}</div>`;
+    : `<div class="empty">${drop.loadedAt === null ? loadingSkeleton(features.device.loading) : features.device.empty}</div>`;
   const quota = drop.quota
     ? features.drop.quota(formatDropBytes(drop.quota.usedBytes, desktopLocale), formatDropBytes(drop.quota.limitBytes, desktopLocale))
     : "";
@@ -949,7 +985,7 @@ function renderProcessDialog(): string {
     <section class="process-dialog card" role="dialog" aria-modal="true" aria-labelledby="process-dialog-title">
       <header class="dialog-header"><div><h2 id="process-dialog-title">${settings.processTitle}</h2><p>${settings.processHelp}</p></div><button class="button icon-button" id="close-process-dialog" aria-label="${settings.close}">${icon("close")}</button></header>
       <label class="process-search"><span>${icon("search")}</span><input id="process-search-input" type="search" placeholder="${settings.processSearchHint}" autocomplete="off" value="${escapeAttribute(processSearchQuery)}" ${processDialogLoading ? "disabled" : ""} /></label>
-      ${processDialogLoading ? `<div class="dialog-loading"><span class="spinner"></span> ${settings.processLoading}</div>` : processList.length ? `<div class="process-list">${processList.map((item) => `<button class="process-row ${selected.has(item.path ?? item.name) ? "selected" : ""}" data-process-name="${escapeAttribute(item.path ?? item.name)}" data-process-filter="${escapeAttribute(`${item.name} ${item.path ?? ""}`.toLocaleLowerCase("ru"))}" aria-pressed="${selected.has(item.path ?? item.name)}"><span class="process-icon">${icon("process")}</span><span class="process-copy"><span class="process-name">${escapeHtml(item.name)}</span><span class="process-path">${escapeHtml(item.path ?? settings.processStatus.idle)}</span></span><span class="process-check">${selected.has(item.path ?? item.name) ? icon("check") : ""}</span></button>`).join("")}</div>` : `<div class="empty">${settings.emptyProcesses}</div>`}
+      ${processDialogLoading ? loadingSkeleton(settings.processLoading) : processList.length ? `<div class="process-list">${processList.map((item) => `<button class="process-row ${selected.has(item.path ?? item.name) ? "selected" : ""}" data-process-name="${escapeAttribute(item.path ?? item.name)}" data-process-filter="${escapeAttribute(`${item.name} ${item.path ?? ""}`.toLocaleLowerCase("ru"))}" aria-pressed="${selected.has(item.path ?? item.name)}"><span class="process-icon">${icon("process")}</span><span class="process-copy"><span class="process-name">${escapeHtml(item.name)}</span><span class="process-path">${escapeHtml(item.path ?? settings.processStatus.idle)}</span></span><span class="process-check">${selected.has(item.path ?? item.name) ? icon("check") : ""}</span></button>`).join("")}</div>` : `<div class="empty">${settings.emptyProcesses}</div>`}
       <footer class="dialog-actions"><button class="button" id="browse-executable-button">${icon("browse")} ${settings.browse}</button><span class="dialog-spacer"></span><button class="button" id="cancel-process-dialog">${copy.login.cancel}</button><button class="button primary" id="save-process-dialog" ${processDialogLoading ? "disabled" : ""}>${icon("save")} ${settings.save}</button></footer>
     </section>
   </div>`;
@@ -1062,7 +1098,7 @@ function switchSetting(name: string, help: string, key: keyof AppSettings, enabl
   return `<div class="setting-row"><div><div class="setting-name">${name}</div><div class="setting-help">${help}</div></div><button class="switch ${enabled ? "on" : ""}" role="switch" aria-checked="${enabled}" data-setting="${key}" aria-label="${name}"></button></div>`;
 }
 
-function selectSetting(name: string, help: string, id: string, current: string, options: ReadonlyArray<readonly [string, string]>): string {
+function selectSetting(name: string, help: string, id: string, current: string, options: ReadonlyArray<readonly [string, string]>, disabled = false): string {
   return `<label class="setting-row" for="${id}"><span><span class="setting-name">${name}</span><span class="setting-help">${help}</span></span><select class="select" id="${id}">${options.map(([value,label]) => `<option value="${value}" ${value === current ? "selected" : ""}>${label}</option>`).join("")}</select></label>`;
 }
 
@@ -1091,6 +1127,18 @@ function bindPageEvents(): void {
   listen(document.getElementById("dismiss-update-news"), "click", () => { updateNewsDismissed = true; render(); });
   listen(document.getElementById("guest-open"), "click", openGuestScreen);
   listen(document.getElementById("power-button"), "click", () => run(() => state?.smartAutoProbing === true || state?.status === "connected" || (state?.status === "error" && state.settings.killSwitch) ? window.levik.disconnect() : window.levik.connect()));
+  listen(document.getElementById("hot-switch-reconnect"), "click", (event) => {
+    const change = state?.hotSwitch;
+    if (!change || change.phase === "preparing" || state?.status !== "connected") return;
+    const target = change.targetServerId;
+    const button = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null;
+    if (button) button.disabled = true;
+    void run(async () => {
+      await window.levik.disconnect();
+      await window.levik.selectServer(target);
+      await window.levik.connect();
+    }).finally(() => { if (button?.isConnected) button.disabled = false; });
+  });
   listen(document.getElementById("home-server-select"), "change", (event) => {
     const serverId = (event.target as HTMLSelectElement).value;
     if (serverId === "auto") {
@@ -1137,13 +1185,24 @@ function bindPageEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-setting]").forEach((button) => listen(button, "click", () => {
     const currentState = state;
     if (!currentState) return;
-    const key = button.dataset.setting as "automaticServer" | "autoReconnect" | "autoConnectOnLaunch" | "killSwitch" | "useDoh" | "autoInstallUpdates" | "preventDnsLeaks" | "antiDpiEnabled" | "launchAtLogin" | "closeToTray" | "showTrayIcon" | "connectionTelemetry" | "syncSettings" | "sharePresence" | "sleepAtHome";
+    const key = button.dataset.setting as "automaticServer" | "autoReconnect" | "autoConnectOnLaunch" | "killSwitch" | "useDoh" | "autoInstallUpdates" | "preventDnsLeaks" | "antiDpiEnabled" | "launchAtLogin" | "closeToTray" | "showTrayIcon" | "connectionTelemetry" | "syncSettings" | "sharePresence" | "sleepAtHome" | "advancedMode";
     // Choosing in Settings also answers the first-run notice.
     const patch: Partial<AppSettings> = key === "connectionTelemetry"
       ? { connectionTelemetry: !currentState.settings.connectionTelemetry, telemetryNoticeShown: true }
       : { [key]: !currentState.settings[key] };
     void run(() => window.levik.updateSettings(patch));
   }));
+  listen(document.getElementById("language"), "change", (event) => {
+    const language = (event.target as HTMLSelectElement).value;
+    if (language === "auto" || language === "en" || language === "ru") void run(() => window.levik.updateSettings({ language }));
+  });
+  listen(document.getElementById("update-channel"), "change", (event) => {
+    const updateChannel = (event.target as HTMLSelectElement).value;
+    if (updateChannel === "stable" || updateChannel === "beta") void run(async () => {
+      try { await window.levik.updateSettings({ updateChannel }); }
+      finally { if (event.target instanceof HTMLSelectElement) event.target.value = state?.settings.updateChannel ?? "stable"; }
+    });
+  });
   listen(document.getElementById("telemetry-accept-button"), "click", () => void run(() => window.levik.updateSettings({ connectionTelemetry: true, telemetryNoticeShown: true })));
   listen(document.getElementById("telemetry-decline-button"), "click", () => void run(() => window.levik.updateSettings({ connectionTelemetry: false, telemetryNoticeShown: true })));
   listen(document.getElementById("telemetry-details-button"), "click", () => void run(() => window.levik.openExternal(TELEMETRY_DETAILS_URL)));

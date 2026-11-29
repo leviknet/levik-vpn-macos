@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, Tray } from "electron";
 import { join } from "node:path";
-import { DESKTOP_LOCALE_ARGUMENT, resolveDesktopLocale } from "../desktop-core/shared/locale";
+import { DESKTOP_LOCALE_ARGUMENT, preferredDesktopLocale, resolveDesktopLocale } from "../desktop-core/shared/locale";
 import type { DesktopLocale } from "../desktop-core/shared/locale";
 import type { AppSnapshot, AppTab, ConnectionStatus } from "../shared/contracts";
 import { AppController } from "./appController";
@@ -41,14 +41,10 @@ app.whenReady().then(async () => {
   macHelper.setLocale(locale);
   // Installed builds only: a development run would register the Electron binary instead.
   if (app.isPackaged) app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: app.name, submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { label: copy.menu.quitApp, accelerator: "Command+Q", click: requestQuit }] },
-    { label: copy.menu.edit, submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
-    { label: copy.menu.window, submenu: [{ role: "minimize" }, { label: copy.menu.show, click: showWindow }] },
-  ]));
+  updateApplicationMenu();
   controller = new AppController(locale);
   mainWindow = createWindow();
-  registerIpc(controller, mainWindow, locale);
+  registerIpc(controller, mainWindow, () => controller?.uiLocale() ?? locale);
   controller.on("changed", updateTray);
   controller.on("updateInstalling", () => { quitting = true; });
   controller.on("notify", showNotice);
@@ -156,7 +152,23 @@ function createTray(): void {
   updateTray(controller?.snapshot());
 }
 
+function updateApplicationMenu(): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: app.name, submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { label: copy.menu.quitApp, accelerator: "Command+Q", click: requestQuit }] },
+    { label: copy.menu.edit, submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
+    { label: copy.menu.window, submenu: [{ role: "minimize" }, { label: copy.menu.show, click: showWindow }] },
+  ]));
+}
+
 function updateTray(snapshot?: AppSnapshot): void {
+  const systemLocale = resolveDesktopLocale(app.getPreferredSystemLanguages?.() ?? []);
+  const nextLocale = preferredDesktopLocale(snapshot?.settings.language, systemLocale);
+  if (nextLocale !== locale) {
+    locale = nextLocale;
+    copy = nativeMessages(locale);
+    macHelper.setLocale(locale);
+    updateApplicationMenu();
+  }
   if (snapshot?.settings.showTrayIcon === false) {
     tray?.destroy();
     tray = null;
@@ -172,8 +184,8 @@ function updateTray(snapshot?: AppSnapshot): void {
   const favorites = new Set(snapshot?.settings.favoriteServerIds ?? []);
   const countries = [...new Set((snapshot?.servers ?? []).filter((item) => favorites.has(item.id))
     .map((item) => item.countryCode.toUpperCase()).filter((code) => /^[A-Z]{2}$/.test(code)))];
-  const available = snapshot?.sessionAvailable === true && !snapshot.guest;
-  const key = JSON.stringify([status, server?.id, snapshot?.settings.routingMode, countries, available, snapshot?.pauseUntil]);
+  const available = snapshot?.sessionAvailable === true && !snapshot.guest && !snapshot.update.required;
+  const key = JSON.stringify([locale, status, server?.id, snapshot?.settings.routingMode, countries, available, snapshot?.pauseUntil]);
   if (key === lastTrayKey) return;
   lastTrayKey = key;
   tray.setImage(trayIcon(status));
