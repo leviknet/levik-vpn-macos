@@ -8,6 +8,7 @@ import { expiryMilestone, expiryNotices } from "../src/main/platform/notices";
 import {
   adviceCandidates,
   currentAdvice,
+  currentDisabledProtocols,
   flagEnabled,
   mergeFetched,
   parseRemoteConfig,
@@ -42,6 +43,19 @@ function json(status: number, body: unknown): Response {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("remote configuration", () => {
+  it("limits hard protocol blocks to trusted, fresh network scope", () => {
+    const config = parseRemoteConfig({
+      ok: true, disabled_protocols: { global: ["tuic", "tuic", "unknown", false], operator: ["vless-xhttp"] },
+    })!;
+    expect(config.disabledProtocols).toEqual({ global: ["tuic"], operator: ["vless-xhttp"] });
+    const stored = mergeFetched(null, { response: {}, config }, NOW, false);
+    const local = { network: "wifi", fetchedAt: NOW, protocols: config.disabledProtocols!.operator };
+    expect([...currentDisabledProtocols(stored, local, "wifi", NOW)]).toEqual(["tuic", "vless-xhttp"]);
+    expect([...currentDisabledProtocols(stored, local, "ethernet", NOW)]).toEqual(["tuic"]);
+    expect([...currentDisabledProtocols(stored, local, "wifi", NOW + 15 * 60_000)]).toEqual(["tuic"]);
+    expect([...currentDisabledProtocols(stored, null, null, NOW + 24 * 60 * 60_000)]).toEqual([]);
+  });
+
   it("keeps only valid flags, announcements and advice", () => {
     const config = parseRemoteConfig({
       ok: true,
@@ -146,8 +160,22 @@ describe("settings sync", () => {
     expect(portableSettings({ ...settings, antiDpiPackets: "1,2" })).toEqual({
       routingMode: "global", automaticServer: true, autoReconnect: true, killSwitch: true, useDoh: true,
       antiDpiEnabled: false, antiDpiLength: "100-200", antiDpiInterval: "10-20", sharePresence: true,
+      dnsProvider: "cloudflare",
     });
-    expect(syncedChanges(settings, { ...settings, killSwitch: false, theme: "dark", dnsServer: "8.8.8.8" })).toEqual({ killSwitch: false });
+    expect(syncedChanges(settings, { ...settings, killSwitch: false, theme: "dark", dnsServer: "8.8.8.8" })).toEqual({ killSwitch: false, dnsProvider: "google" });
+  });
+
+  it("shares known DNS providers and preserves a device's custom DNS", () => {
+    const remote = { dnsProvider: "adguard" } as const;
+    const custom = { ...settings, dnsServer: "203.0.113.53" };
+    expect(portableSettings(custom)).not.toHaveProperty("dnsProvider");
+    expect(syncedChanges(settings, custom)).toEqual({});
+    expect(syncedChanges(custom, settings)).toEqual({ dnsProvider: "cloudflare" });
+    expect(remotePatch(settings, remote, {})).toEqual({ dnsServer: "94.140.14.14" });
+    expect(remotePatch(settings, remote, { dnsProvider: "google" })).toEqual({});
+    expect(remotePatch(custom, remote, {})).toEqual({});
+    expect(parseSettingsDocument({ ok: true, revision: 1, settings: remote })?.settings).toEqual(remote);
+    expect(parseSettingsDocument({ ok: true, revision: 1, settings: { dnsProvider: "custom" } })?.settings).toEqual({});
   });
 
   it("applies the account's values except unsent and device-only ones", () => {

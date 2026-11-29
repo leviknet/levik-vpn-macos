@@ -1,3 +1,5 @@
+import { KeyboardNavigation, patchHtml, tabKeyShortcut } from "../desktop-core/renderer/accessibility";
+import { TrafficRates, trafficStatsMarkup, updateTrafficChart, updateTrafficHistory } from "../desktop-core/renderer/traffic";
 import { EXTERNAL_AUTO_ID } from "../shared/externalPool";
 import { renderGuestScreen } from "./guest";
 import type { AppSettings, AppSnapshot, AppTab, DiagnosisAction, DiagnosisSummary, TunnelServer, MacApplication, PendingApproval } from "../shared/contracts";
@@ -66,6 +68,7 @@ const DROP_STALE_MS = 30_000;
 
 
 const root = requiredElement("app");
+const trafficRates = new TrafficRates();
 const dropUi = mountDropUi({
   drop: () => (state && state.account && state.drop.available && !shouldShowLogin(state) ? state.drop : null),
   icon,
@@ -86,11 +89,45 @@ const pairingUi = mountPairingUi({
   render: () => render(),
   toast: (message) => showToast(message),
   pairingVisible: () => Boolean(state && !shouldShowLogin(state) && !state.guest && !guestScreenOpen && activeTab === "profile"),
-  listen: (element, type, handler) => element?.addEventListener(type, handler),
+  listen,
 });
+
+const keyboard = new KeyboardNavigation(root, (modal) => {
+  switch (modal.getAttribute("aria-labelledby")) {
+    case "approval-title": {
+      const approval = visibleApproval();
+      if (approval && !answeringApproval) {
+        hiddenApprovals.add(approval.id);
+        render();
+      }
+      break;
+    }
+    case "process-dialog-title": closeProcessDialog(); break;
+    case "devices-dialog-title": closeDevicesDialog(); break;
+    case "remote-dialog-title": closeRemoteDialog(); break;
+    case "support-dialog-title": if (!supportDialog?.creating) closeSupportDialog(); break;
+  }
+});
+let eventBindings = new AbortController();
+function listen<K extends keyof HTMLElementEventMap>(element: HTMLElement | null, type: K, handler: (event: HTMLElementEventMap[K]) => void): void {
+  element?.addEventListener(type, handler, { signal: eventBindings.signal });
+}
+
+function render(preserveScroll = true): void {
+  keyboard.beforeRender();
+  eventBindings.abort();
+  eventBindings = new AbortController();
+  try { renderContent(preserveScroll); }
+  finally {
+    keyboard.afterRender();
+    updateTrafficChart(root, trafficRates, formatBytes);
+    updateTrafficHistory(root, state?.trafficHistory ?? [], formatBytes);
+  }
+}
 
 void window.levik.snapshot().then((snapshot) => {
   state = snapshot;
+  trafficRates.sample(snapshot, performance.now());
   render();
 });
 
@@ -101,6 +138,7 @@ window.levik.onNavigate((tab) => {
 });
 
 window.levik.onSnapshot((snapshot) => {
+  if (snapshot.status !== state?.status || snapshot.sessionStartedAt !== state?.sessionStartedAt) trafficRates.sample(snapshot, performance.now());
   state = snapshot;
   if (loginWaiting && snapshot.loginPending) loginSeenPending = true;
   if (snapshot.sessionAvailable || (loginWaiting && loginSeenPending && !snapshot.loginPending)) clearLoginWaiting();
@@ -115,19 +153,23 @@ window.levik.onSnapshot((snapshot) => {
 
 const sessionDurationTimer = setInterval(() => {
   if (document.hidden) return;
+  if (state) {
+    trafficRates.sample(state, performance.now());
+    updateTrafficChart(root, trafficRates, formatBytes);
+  }
   document.querySelectorAll<HTMLElement>("[data-session-duration]").forEach((element) => {
     element.textContent = formatDuration(sessionSeconds());
   });
 }, 1_000);
 window.addEventListener("pagehide", () => clearInterval(sessionDurationTimer), { once: true });
 
-function render(preserveScroll = true): void {
+function renderContent(preserveScroll: boolean): void {
   const contentScrollTop = preserveScroll ? document.querySelector<HTMLElement>(".content")?.scrollTop ?? 0 : 0;
   const logScrollTop = preserveScroll ? document.querySelector<HTMLElement>(".log-view")?.scrollTop ?? 0 : 0;
   const processScrollTop = preserveScroll ? document.querySelector<HTMLElement>(".process-list")?.scrollTop ?? 0 : 0;
   if (!state) {
     renderedSnapshotKey = null;
-    root.innerHTML = `<main class="login"><div class="spinner" aria-label="Загрузка"></div></main>`;
+    patchHtml(root, `<main class="login"><div class="spinner" aria-label="Загрузка"></div></main>`);
     return;
   }
   document.documentElement.dataset.theme = state.settings.theme;
@@ -143,7 +185,7 @@ function render(preserveScroll = true): void {
     pairingUi.bind();
     return;
   }
-  root.innerHTML = `
+  patchHtml(root, `
     <div class="shell"><div class="titlebar"><span>Levik VPN</span></div>
       <aside class="sidebar">
         <div class="brand">
@@ -161,13 +203,13 @@ function render(preserveScroll = true): void {
           <div class="status-subtitle">${escapeHtml(state.statusDetail ?? "VPN готов к подключению")}</div>
         </div>
       </aside>
-      <main class="content"><div class="content-inner">${renderAnnouncements()}${renderTelemetryNotice()}${renderPage()}</div></main>
+      <main class="content"><div class="content-inner">${activeTab === "home" ? renderUpdateNews() + renderUpdateNotice() : ""}${renderAnnouncements()}${renderTelemetryNotice()}${renderPage()}</div></main>
     </div>
     ${showProcessDialog ? renderProcessDialog() : ""}
     ${devicesSubscriptionId ? renderDevicesDialog(devicesSubscriptionId) : ""}
     ${supportDialog ? renderSupportDialog(supportDialog) : ""}
     ${remoteDeviceId ? renderRemoteDialog(remoteDeviceId) : ""}
-    ${renderApprovalDialog()}`;
+    ${renderApprovalDialog()}`);
   bindCommonEvents();
   bindPageEvents();
   bindApprovalDialog();
@@ -202,7 +244,7 @@ function renderLoginQr(): string {
 
 function renderLogin(): void {
   const qrActive = qrPanel !== null;
-  root.innerHTML = `
+  patchHtml(root, `
     <main class="login">
       <section class="login-card card">
         <div class="login-shield">${icon("shield")}</div>
@@ -224,18 +266,18 @@ function renderLogin(): void {
         <button class="button login-secondary" id="guest-open" ${state?.busy || loginWaiting ? "disabled" : ""}>Получить интернет от телефона</button>
         <div class="login-status">${escapeHtml(state?.statusDetail ?? (loginWaiting && !authorizationMatch ? "Завершите вход в открывшемся браузере" : ""))}</div>
       </section>
-    </main>`;
-  document.getElementById("guest-open")?.addEventListener("click", openGuestScreen);
-  document.getElementById("telegram-login-button")?.addEventListener("click", () => {
+    </main>`);
+  listen(document.getElementById("guest-open"), "click", openGuestScreen);
+  listen(document.getElementById("telegram-login-button"), "click", () => {
     if (authorizationTelegramUri) void run(() => window.levik.openExternal(authorizationTelegramUri as string));
   });
-  document.getElementById("login-button")?.addEventListener("click", () => void beginLogin("browser"));
-  document.getElementById("qr-login-button")?.addEventListener("click", () => {
+  listen(document.getElementById("login-button"), "click", () => void beginLogin("browser"));
+  listen(document.getElementById("qr-login-button"), "click", () => {
     qrPanel = "show";
     void beginLogin("qr");
   });
-  document.getElementById("qr-restart-button")?.addEventListener("click", () => void beginLogin("qr"));
-  document.querySelectorAll<HTMLButtonElement>("[data-login-qr]").forEach((button) => button?.addEventListener("click", () => {
+  listen(document.getElementById("qr-restart-button"), "click", () => void beginLogin("qr"));
+  document.querySelectorAll<HTMLButtonElement>("[data-login-qr]").forEach((button) => listen(button, "click", () => {
     const next = button.dataset.loginQr === "enter" ? "enter" : "show";
     if (next === qrPanel) return;
     qrPanel = next;
@@ -248,13 +290,13 @@ function renderLogin(): void {
     clearLoginWaiting();
     render();
   }));
-  document.getElementById("cancel-login-button")?.addEventListener("click", () => {
+  listen(document.getElementById("cancel-login-button"), "click", () => {
     if (loginWaiting) void run(() => window.levik.cancelLogin());
     qrPanel = null;
     clearLoginWaiting();
     render();
   });
-  document.getElementById("reopen-login-button")?.addEventListener("click", () => {
+  listen(document.getElementById("reopen-login-button"), "click", () => {
     const uri = authorizationUri;
     if (uri) void run(() => window.levik.openExternal(uri));
   });
@@ -288,15 +330,17 @@ function renderHome(): string {
         <label class="home-server-picker">
           <span class="home-server-flag" aria-hidden="true">${countryFlagSvg(server?.countryCode ?? null)}</span>
           <select id="home-server-select" aria-label="Сервер быстрого подключения" ${state.servers.length && !state.busy ? "" : "disabled"}>
-            ${state.servers.length ? `<option value="auto" ${state.settings.automaticServer ? "selected" : ""}>${escapeHtml(state.settings.automaticServer && automaticServerName() ? `Автоматически · ${automaticServerName()}` : "Автоматически")}</option>${state.servers.some((server) => server.id === EXTERNAL_AUTO_ID) ? `<option value="${EXTERNAL_AUTO_ID}" ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}>Безлимитные серверы · Автовыбор</option>` : ""}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID)).map(serverOptions).join("")}` : `<option>Сервер не выбран</option>`}
+            ${state.servers.length ? `<option value="auto" ${state.settings.automaticServer ? "selected" : ""}>${escapeHtml(state.settings.automaticServer && automaticServerName() ? `Автоматически · ${automaticServerName()}` : "Автовыбор")}</option>${state.servers.some((server) => server.id === EXTERNAL_AUTO_ID) ? `<option value="${EXTERNAL_AUTO_ID}" ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}>Безлимитные серверы · Автовыбор</option>` : ""}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID)).map(serverOptions).join("")}` : `<option>Сервер не выбран</option>`}
           </select>
         </label>
         <div class="connection-detail">${escapeHtml(state.statusDetail ?? "Нажмите кнопку, чтобы включить защиту")}</div>
+        ${state.pauseUntil ? `<p class="connection-detail">VPN на паузе до ${escapeHtml(new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" }).format(state.pauseUntil))}</p>` : ""}
+        ${state.status === "error" ? `<button class="button compact" id="home-diagnosis-button">Почему не работает?</button>` : ""}
         ${externalPoolProgress()}
       </section>
       <div class="side-stack">
         <section class="compact-card card"><h2 class="card-title">Текущая сессия</h2><div class="card-caption">Счётчики рассчитываются локально</div><div class="metric-grid"><div class="metric"><div class="metric-label">Время</div><div class="metric-value" data-session-duration>${formatDuration(sessionSeconds())}</div></div><div class="metric"><div class="metric-label">Режим</div><div class="metric-value">${routingTitle(state.settings.routingMode)}</div></div></div></section>
-        <section class="compact-card card"><h2 class="card-title">Защита соединения</h2><div class="card-caption">Автовосстановление туннеля и защищённый DNS</div><div class="metric-grid"><div class="metric"><div class="metric-label">Auto-Healing</div><div class="metric-value">${state.settings.autoReconnect ? "Вкл." : "Выкл."}</div></div><div class="metric"><div class="metric-label">DNS</div><div class="metric-value">${escapeHtml(state.settings.dnsServer)}</div></div></div></section>
+        <section class="compact-card card"><h2 class="card-title">Защита соединения</h2><div class="card-caption">Автовосстановление туннеля и защищённый DNS</div><div class="metric-grid"><div class="metric"><div class="metric-label">Переподключение</div><div class="metric-value">${state.settings.autoReconnect ? "Вкл." : "Выкл."}</div></div><div class="metric"><div class="metric-label">DNS</div><div class="metric-value">${state.settings.useDoh ? "Шифруется" : "Обычный"}</div></div></div></section>
       </div>
     </div>`;
 }
@@ -316,7 +360,7 @@ function renderServers(): string {
   if (!state) return "";
   return `
     <header class="page-header"><div><h1>VPN-серверы</h1><div class="subtitle">Выберите точку подключения Levik VPN</div></div><div class="toolbar"><button class="button icon-button ${favoritesOnly ? "active" : ""}" id="favorites-filter-button" aria-label="Показать избранные" aria-pressed="${favoritesOnly}">${icon("star")}</button><button class="button icon-button" id="ping-button" aria-label="Измерить задержку">${icon("pulse")}</button><button class="button icon-button" id="refresh-button" aria-label="Обновить профиль">${icon("refresh")}</button></div></header>
-    <label class="server-search"><span>${icon("search")}</span><input id="server-search-input" type="search" placeholder="Поиск по серверу или стране" autocomplete="off" value="${escapeAttribute(serverSearchQuery)}" /></label>
+    <label class="server-search"><span>${icon("search")}</span><input id="server-search-input" type="search" aria-label="Поиск по серверу или стране" aria-keyshortcuts="/" placeholder="Поиск по серверу или стране" autocomplete="off" value="${escapeAttribute(serverSearchQuery)}" /></label>
     ${state.servers.length ? `<div class="server-list">${autoCard()}${externalPoolCard()}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID)).map(countryCard).join("")}</div><div class="empty card-flat server-empty" hidden>Серверы не найдены</div>` : `<div class="empty card-flat">Для выбранной подписки нет совместимых серверов</div>`}`;
 }
 
@@ -361,8 +405,7 @@ function serverOptions(country: CountryGroup): string {
   return country.nodes.map((node) => {
     const variant = activeVariant(node, state?.selectedServerId ?? null);
     const name = country.nodes.length > 1 ? `${title} · ${node.label}` : title;
-    const text = node.variants.length > 1 ? `${name} · ${serverProtocolShortLabel(variant)}` : name;
-    return `<option value="${escapeAttribute(variant.id)}" ${variant.id === manualServerId() ? "selected" : ""}>${escapeHtml(text)}</option>`;
+    return `<option value="${escapeAttribute(variant.id)}" ${variant.id === manualServerId() ? "selected" : ""}>${escapeHtml(name)}</option>`;
   }).join("");
 }
 
@@ -464,6 +507,7 @@ function renderStats(): string {
       ${statCard("download", formatBytes(state.downloadBytes), "Загружено", false, "data-download-bytes")}
       ${statCard("upload", formatBytes(state.uploadBytes), "Отправлено", false, "data-upload-bytes")}
     </div>
+    ${trafficStatsMarkup()}
     <section class="logs card"><h2 class="card-title">Журнал диагностики</h2><div class="card-caption">Секреты и содержимое трафика не записываются</div><div class="log-view">${escapeHtml(state.logs.join("\n") || "Событий пока нет")}</div></section>`;
 }
 
@@ -492,9 +536,15 @@ function renderProfile(): string {
         ${switchSetting("Автовосстановление", "Перезапускать туннель после сбоя", "autoReconnect", state.settings.autoReconnect)}
         ${switchSetting("Автоподключение", "Подключаться при запуске Levik VPN", "autoConnectOnLaunch", state.settings.autoConnectOnLaunch)}
         ${switchSetting("Kill Switch", "Не выпускать трафик мимо активного туннеля", "killSwitch", state.settings.killSwitch)}
+        ${switchSetting("Обновления при выходе", "Скачивать в фоне и устанавливать при выходе из приложения", "autoInstallUpdates", state.settings.autoInstallUpdates ?? false)}
+        <details class="advanced-settings" id="advanced-settings" ${advancedSettingsOpen ? "open" : ""}>
+          <summary>Расширенные настройки сети</summary>
         ${switchSetting("DNS over HTTPS", "Шифровать DNS-запросы", "useDoh", state.settings.useDoh)}
+        <label class="setting-row" for="dns-server"><span><span class="setting-name">DNS-сервер</span><span class="setting-help">${state.settings.useDoh ? "Для своего сервера нужен HTTPS на /dns-query" : "IPv4-адрес DNS-сервера"}</span></span><input id="dns-server" class="dns-server-input" value="${escapeAttribute(state.settings.dnsServer)}" list="dns-presets" inputmode="decimal" maxlength="15"></label>
+        <datalist id="dns-presets"><option value="1.1.1.1">Cloudflare</option><option value="8.8.8.8">Google</option><option value="94.140.14.14">AdGuard</option><option value="9.9.9.9">Quad9</option></datalist>
         ${switchSetting("Защита от DNS-утечек", "Блокировать DNS-запросы вне защищённого туннеля", "preventDnsLeaks", state.settings.preventDnsLeaks)}
         ${switchSetting("Anti-DPI", "Фрагментировать TLS ClientHello для обхода фильтрации", "antiDpiEnabled", state.settings.antiDpiEnabled)}
+        </details>
         ${selectSetting("Раздельное туннелирование", "Маршрутизация по приложениям macOS", "split-tunnel-mode", state.settings.splitTunnelMode, [["off","Выключено"],["bypass","Исключить выбранные"],["only","Только выбранные"]])}
         ${state.settings.splitTunnelMode !== "off" ? `<div class="setting-row"><div><div class="setting-name">Приложения</div><div class="setting-help">${state.settings.splitTunnelProcesses.length ? `Выбрано: ${state.settings.splitTunnelProcesses.length}` : "Выберите процессы из запущенных приложений"}</div></div><button class="button compact" id="process-picker-button">${icon("process")} Выбрать</button></div>` : ""}
         ${switchSetting("Запуск с macOS", "Открывать Levik VPN после входа", "launchAtLogin", state.settings.launchAtLogin)}
@@ -516,6 +566,35 @@ function syncHelp(): string {
   const base = "Маршрутизация, Kill Switch, DoH и Anti-DPI общие для ваших приложений Levik VPN";
   const syncedAt = state?.settings.syncSettings ? state.settingsSyncedAt : null;
   return syncedAt ? `${base}. Синхронизировано в ${new Date(syncedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}` : base;
+}
+
+let advancedSettingsOpen = false;
+let updateNewsDismissed = false;
+
+function renderUpdateNews(): string {
+  const news = state?.updateNews;
+  if (!news || updateNewsDismissed) return "";
+  return `<section class="card announcement" aria-labelledby="update-news-title">
+    <div class="announcement-copy">
+      <h2 class="card-title" id="update-news-title">Что нового в версии ${escapeHtml(news.version)}</h2>
+      ${news.title ? `<p class="card-caption"><strong>${escapeHtml(news.title)}</strong></p>` : ""}
+      ${news.notes ? `<p class="card-caption">${escapeHtml(news.notes)}</p>` : ""}
+    </div>
+    <button class="button icon-button" id="dismiss-update-news" aria-label="Закрыть новости обновления">${icon("close")}</button>
+  </section>`;
+}
+
+function renderUpdateNotice(): string {
+  const update = state?.update;
+  if (!update?.version || !["available", "downloading", "downloaded", "installing"].includes(update.status)) return "";
+  const busy = update.status === "downloading" || update.status === "installing";
+  const label = update.status === "downloaded" ? "Установить и перезапустить"
+    : update.status === "downloading" ? `Загрузка ${update.progress ?? 0}%`
+    : update.status === "installing" ? "Установка…" : "Скачать";
+  return `<section class="card announcement">
+    <div class="announcement-copy"><h2 class="card-title">${escapeHtml(update.required ? `Требуется обновление до ${update.version}` : update.releaseTitle ?? `Доступна версия ${update.version}`)}</h2>${update.releaseNotes ? `<p class="card-caption">${escapeHtml(update.releaseNotes)}</p>` : ""}</div>
+    <button class="button primary compact" id="update-button" ${busy ? "disabled" : ""}>${label}</button>
+  </section>`;
 }
 
 function renderAnnouncements(): string {
@@ -654,25 +733,25 @@ async function dropAction(id: string, action: () => Promise<void>): Promise<void
 }
 
 function bindDrop(): void {
-  document.getElementById("drop-refresh-button")?.addEventListener("click", () => {
+  listen(document.getElementById("drop-refresh-button"), "click", () => {
     dropRequestedAt = Date.now();
     void run(() => window.levik.refreshDrop());
   });
-  document.getElementById("drop-folder-button")?.addEventListener("click", () => void run(() => window.levik.chooseDropFolder()));
-  document.querySelectorAll<HTMLButtonElement>("[data-drop-send]").forEach((button) => button.addEventListener("click", () => {
+  listen(document.getElementById("drop-folder-button"), "click", () => void run(() => window.levik.chooseDropFolder()));
+  document.querySelectorAll<HTMLButtonElement>("[data-drop-send]").forEach((button) => listen(button, "click", () => {
     const deviceId = button.dataset.dropSend;
     if (deviceId) void sendDropFiles(deviceId, null);
   }));
-  document.querySelectorAll<HTMLButtonElement>("[data-drop-control]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLButtonElement>("[data-drop-control]").forEach((button) => listen(button, "click", () => {
     const id = button.dataset.dropId;
     const action = (["pause", "resume", "cancel"] as const).find((item) => item === button.dataset.dropControl);
     if (id && action) void dropAction(id, () => window.levik.controlDrop(id, action));
   }));
-  document.querySelectorAll<HTMLButtonElement>("[data-drop-show]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLButtonElement>("[data-drop-show]").forEach((button) => listen(button, "click", () => {
     const id = button.dataset.dropShow;
     if (id) void run(() => window.levik.showDropFiles(id));
   }));
-  document.querySelectorAll<HTMLButtonElement>("[data-drop-prompt]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLButtonElement>("[data-drop-prompt]").forEach((button) => listen(button, "click", () => {
     const id = button.dataset.dropPrompt;
     if (id) dropUi.reveal(id);
   }));
@@ -820,37 +899,30 @@ function closeRemoteDialog(): void {
 }
 
 function bindRemoteDialog(): void {
-  document.getElementById("remote-refresh-button")?.addEventListener("click", () => void loadRemote());
-  document.querySelectorAll<HTMLElement>("[data-remote-device-id]").forEach((button) => button.addEventListener("click", () => {
+  listen(document.getElementById("remote-refresh-button"), "click", () => void loadRemote());
+  document.querySelectorAll<HTMLElement>("[data-remote-device-id]").forEach((button) => listen(button, "click", () => {
     const deviceId = button.dataset.remoteDeviceId;
     if (deviceId) openRemoteDialog(deviceId);
   }));
   const dialog = document.querySelector<HTMLElement>(".remote-dialog");
   const deviceId = remoteDeviceId;
   if (!dialog || !deviceId) return;
-  dialog.querySelectorAll<HTMLElement>("[data-remote-command]").forEach((button) => button.addEventListener("click", () => {
+  dialog.querySelectorAll<HTMLElement>("[data-remote-command]").forEach((button) => listen(button, "click", () => {
     const command = REMOTE_COMMANDS.find((item) => item === button.dataset.remoteCommand);
     if (command) void sendRemoteCommand(deviceId, command);
   }));
-  dialog.querySelectorAll<HTMLElement>("[data-remote-note]").forEach((button) => button.addEventListener("click", () => {
+  dialog.querySelectorAll<HTMLElement>("[data-remote-note]").forEach((button) => listen(button, "click", () => {
     const commandId = button.dataset.remoteNote;
     if (commandId) void run(async () => {
       await window.levik.openRemoteNote(commandId);
       showToast("Ссылка на диагностику скопирована");
     });
   }));
-  document.getElementById("close-remote-dialog")?.addEventListener("click", closeRemoteDialog);
-  document.getElementById("close-remote-dialog-footer")?.addEventListener("click", closeRemoteDialog);
-  document.getElementById("remote-dialog-backdrop")?.addEventListener("click", (event) => {
+  listen(document.getElementById("close-remote-dialog"), "click", closeRemoteDialog);
+  listen(document.getElementById("close-remote-dialog-footer"), "click", closeRemoteDialog);
+  listen(document.getElementById("remote-dialog-backdrop"), "click", (event) => {
     if (event.target === event.currentTarget) closeRemoteDialog();
   });
-  dialog.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeRemoteDialog();
-  });
-  // Snapshots re-render the page; keep the keyboard in the dialog.
-  if (!dialog.contains(document.activeElement)) {
-    dialog.querySelector<HTMLButtonElement>("[data-remote-command]:not([disabled]), #close-remote-dialog")?.focus({ preventScroll: true });
-  }
 }
 
 function updateSetting(): string {
@@ -935,21 +1007,13 @@ function bindApprovalDialog(): void {
   const id = dialog?.dataset.approvalId;
   if (!dialog || !id) return;
   dialog.querySelectorAll<HTMLButtonElement>("[data-approval-number]").forEach((button) => {
-    button.addEventListener("click", () => void answerApproval(id, Number(button.dataset.approvalNumber)));
+    listen(button, "click", () => void answerApproval(id, Number(button.dataset.approvalNumber)));
   });
-  document.getElementById("approval-decline")?.addEventListener("click", () => void answerApproval(id, null));
-  document.getElementById("approval-later")?.addEventListener("click", () => {
+  listen(document.getElementById("approval-decline"), "click", () => void answerApproval(id, null));
+  listen(document.getElementById("approval-later"), "click", () => {
     hiddenApprovals.add(id);
     render();
   });
-  dialog.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || answeringApproval) return;
-    event.preventDefault();
-    hiddenApprovals.add(id);
-    render();
-  });
-  // A modal question: keep the keyboard on it across re-renders.
-  if (!dialog.contains(document.activeElement)) dialog.querySelector<HTMLButtonElement>("[data-approval-number]")?.focus({ preventScroll: true });
 }
 
 function renderSupportDialog(dialog: { creating: boolean; url: string | null }): string {
@@ -959,7 +1023,14 @@ function renderSupportDialog(dialog: { creating: boolean; url: string | null }):
       <div class="support-link-row"><input class="support-link" id="support-link" type="text" readonly value="${escapeAttribute(dialog.url)}" /><button class="button" id="copy-support-link">${icon("check")} Скопировать</button></div>`
     : `<p class="support-dialog-text">Отчёт поможет быстрее разобраться с подключением. В него войдут версии приложения и macOS, состояние подключения, выбранный сервер, настройки и последние записи журнала. IP-адреса, посещённые сайты и данные аккаунта в журнале скрыты.</p>
       <p class="support-dialog-text">Отчёт шифруется на этом компьютере, а ключ остаётся только в ссылке. Прочитать отчёт сможет тот, кому вы её отправите.</p>`;
-  const check = dialog.url ? "" : renderDiagnosis();
+  const subscription = state?.account?.subscriptions.find((item) => item.uuid === state?.selectedSubscriptionId);
+  const expired = subscription?.expireAt && Date.parse(subscription.expireAt) <= Date.now();
+  const full = subscription && subscription.devices.limit > 0 && subscription.devices.used >= subscription.devices.limit;
+  const shortcuts = dialog.url || (!expired && !full) ? "" : `<div class="toolbar">
+    ${full ? `<button class="button compact" id="diagnosis-devices">Освободить слот</button>` : ""}
+    ${expired && subscription?.actions.renew ? `<button class="button compact" id="diagnosis-renew">Продлить подписку</button>` : ""}
+  </div>`;
+  const check = dialog.url ? "" : renderDiagnosis() + shortcuts;
   const actions = dialog.url
     ? `<span class="dialog-spacer"></span><button class="button" id="close-support-dialog-footer">Закрыть</button><button class="button primary" id="open-support-chat">${icon("external")} Открыть чат поддержки</button>`
     : `<button class="button" id="support-without-report">${icon("external")} Написать без отчёта</button><span class="dialog-spacer"></span><button class="button primary" id="create-support-report" ${dialog.creating ? "disabled" : ""}>${dialog.creating ? `<span class="spinner"></span> Готовим отчёт…` : `${icon("support")} Создать отчёт`}</button>`;
@@ -972,7 +1043,7 @@ function renderDiagnosis(): string {
     ? `<p class="diagnosis-text"><span class="spinner small"></span> Проверяем сеть, VPN и популярные сервисы…</p>`
     : `<p class="diagnosis-text">${escapeHtml(result.text)}</p>${result.action && result.action !== "support" && result.actionLabel
       ? `<button class="button" id="diagnosis-action" data-diagnosis-action="${escapeAttribute(result.action)}">${escapeHtml(result.actionLabel)}</button>`
-      : ""}`;
+      : ""}${result.action === "retry" ? "" : `<button class="button compact" id="diagnosis-recheck">Проверить снова</button>`}`;
   return `<section class="diagnosis" aria-live="polite" aria-busy="${running}"><span class="diagnosis-icon">${icon("pulse")}</span><div class="diagnosis-body">${body}</div></section>`;
 }
 
@@ -989,11 +1060,12 @@ function statCard(iconName: IconName, value: string, name: string, duration = fa
 }
 
 function navButton(tab: AppTab, label: string, iconName: IconName): string {
-  return `<button class="nav-button ${activeTab === tab ? "active" : ""}" data-tab="${tab}">${icon(iconName)}<span>${label}</span></button>`;
+  const shortcut = tabKeyShortcut(tab);
+  return `<button class="nav-button ${activeTab === tab ? "active" : ""}" data-tab="${tab}" aria-current="${activeTab === tab ? "page" : "false"}"${shortcut ? ` aria-keyshortcuts="${shortcut}"` : ""}>${icon(iconName)}<span>${label}</span></button>`;
 }
 
 function bindCommonEvents(): void {
-  document.querySelectorAll<HTMLElement>("[data-tab]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLElement>("[data-tab]").forEach((button) => listen(button, "click", () => {
     const tab = button.dataset.tab;
     if (tab === "home" || tab === "servers" || tab === "stats" || tab === "profile") {
       activeTab = tab;
@@ -1003,9 +1075,12 @@ function bindCommonEvents(): void {
 }
 
 function bindPageEvents(): void {
-  document.getElementById("guest-open")?.addEventListener("click", openGuestScreen);
-  document.getElementById("power-button")?.addEventListener("click", () => run(() => state?.smartAutoProbing === true || state?.status === "connected" || (state?.status === "error" && state.settings.killSwitch) ? window.levik.disconnect() : window.levik.connect()));
-  document.getElementById("home-server-select")?.addEventListener("change", (event) => {
+  const advanced = document.querySelector<HTMLDetailsElement>("#advanced-settings");
+  listen(advanced, "toggle", () => { if (advanced) advancedSettingsOpen = advanced.open; });
+  listen(document.getElementById("dismiss-update-news"), "click", () => { updateNewsDismissed = true; render(); });
+  listen(document.getElementById("guest-open"), "click", openGuestScreen);
+  listen(document.getElementById("power-button"), "click", () => run(() => state?.smartAutoProbing === true || state?.status === "connected" || (state?.status === "error" && state.settings.killSwitch) ? window.levik.disconnect() : window.levik.connect()));
+  listen(document.getElementById("home-server-select"), "change", (event) => {
     const serverId = (event.target as HTMLSelectElement).value;
     if (serverId === "auto") {
       if (!state?.settings.automaticServer) void run(() => window.levik.selectAutomatic());
@@ -1013,20 +1088,20 @@ function bindPageEvents(): void {
       void run(() => window.levik.selectServer(serverId));
     }
   });
-  document.getElementById("refresh-button")?.addEventListener("click", () => run(() => window.levik.refreshAccount()));
-  document.getElementById("ping-button")?.addEventListener("click", () => run(() => window.levik.pingServers()));
-  document.getElementById("favorites-filter-button")?.addEventListener("click", () => {
+  listen(document.getElementById("refresh-button"), "click", () => run(() => window.levik.refreshAccount()));
+  listen(document.getElementById("ping-button"), "click", () => run(() => window.levik.pingServers()));
+  listen(document.getElementById("favorites-filter-button"), "click", () => {
     favoritesOnly = !favoritesOnly;
     render();
   });
-  document.getElementById("server-search-input")?.addEventListener("input", (event) => {
+  listen(document.getElementById("server-search-input"), "input", (event) => {
     serverSearchQuery = (event.target as HTMLInputElement).value;
     applyServerFilter();
   });
-  document.getElementById("auto-server-button")?.addEventListener("click", () => run(() => window.levik.selectAutomatic()));
-  document.querySelectorAll<HTMLElement>("[data-server-id]").forEach((button) => button.addEventListener("click", () => run(() => window.levik.selectServer(button.dataset.serverId ?? ""))));
-  document.querySelectorAll<HTMLElement>("[data-country-code]").forEach((button) => button.addEventListener("click", () => run(() => window.levik.selectCountry(button.dataset.countryCode ?? ""))));
-  document.querySelectorAll<HTMLButtonElement>("[data-country-toggle]").forEach((button) => button.addEventListener("click", () => {
+  listen(document.getElementById("auto-server-button"), "click", () => run(() => window.levik.selectAutomatic()));
+  document.querySelectorAll<HTMLElement>("[data-server-id]").forEach((button) => listen(button, "click", () => run(() => window.levik.selectServer(button.dataset.serverId ?? ""))));
+  document.querySelectorAll<HTMLElement>("[data-country-code]").forEach((button) => listen(button, "click", () => run(() => window.levik.selectCountry(button.dataset.countryCode ?? ""))));
+  document.querySelectorAll<HTMLButtonElement>("[data-country-toggle]").forEach((button) => listen(button, "click", () => {
     const code = button.dataset.countryToggle ?? "";
     const expanded = !expandedCountries.has(code);
     if (expanded) expandedCountries.add(code);
@@ -1036,7 +1111,7 @@ function bindPageEvents(): void {
     const list = document.getElementById(button.getAttribute("aria-controls") ?? "");
     if (list) list.hidden = !expanded;
   }));
-  document.querySelectorAll<HTMLElement>("[data-favorite-server-id]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLElement>("[data-favorite-server-id]").forEach((button) => listen(button, "click", () => {
     const currentState = state;
     const serverId = button.dataset.favoriteServerId;
     if (!currentState || !serverId) return;
@@ -1047,39 +1122,47 @@ function bindPageEvents(): void {
     else favorites.add(serverId);
     void run(() => window.levik.updateSettings({ favoriteServerIds: [...favorites] }));
   }));
-  document.querySelectorAll<HTMLElement>("[data-subscription-id]").forEach((button) => button.addEventListener("click", () => run(() => window.levik.selectSubscription(button.dataset.subscriptionId ?? ""))));
-  document.querySelectorAll<HTMLElement>("[data-setting]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLElement>("[data-subscription-id]").forEach((button) => listen(button, "click", () => run(() => window.levik.selectSubscription(button.dataset.subscriptionId ?? ""))));
+  document.querySelectorAll<HTMLElement>("[data-setting]").forEach((button) => listen(button, "click", () => {
     const currentState = state;
     if (!currentState) return;
-    const key = button.dataset.setting as "automaticServer" | "autoReconnect" | "autoConnectOnLaunch" | "killSwitch" | "useDoh" | "preventDnsLeaks" | "antiDpiEnabled" | "launchAtLogin" | "closeToTray" | "showTrayIcon" | "connectionTelemetry" | "syncSettings" | "sharePresence" | "sleepAtHome";
+    const key = button.dataset.setting as "automaticServer" | "autoReconnect" | "autoConnectOnLaunch" | "killSwitch" | "useDoh" | "autoInstallUpdates" | "preventDnsLeaks" | "antiDpiEnabled" | "launchAtLogin" | "closeToTray" | "showTrayIcon" | "connectionTelemetry" | "syncSettings" | "sharePresence" | "sleepAtHome";
     // Choosing in Settings also answers the first-run notice.
     const patch: Partial<AppSettings> = key === "connectionTelemetry"
       ? { connectionTelemetry: !currentState.settings.connectionTelemetry, telemetryNoticeShown: true }
       : { [key]: !currentState.settings[key] };
     void run(() => window.levik.updateSettings(patch));
   }));
-  document.getElementById("telemetry-accept-button")?.addEventListener("click", () => void run(() => window.levik.updateSettings({ connectionTelemetry: true, telemetryNoticeShown: true })));
-  document.getElementById("telemetry-decline-button")?.addEventListener("click", () => void run(() => window.levik.updateSettings({ connectionTelemetry: false, telemetryNoticeShown: true })));
-  document.getElementById("telemetry-details-button")?.addEventListener("click", () => void run(() => window.levik.openExternal(TELEMETRY_DETAILS_URL)));
-  document.getElementById("routing-mode")?.addEventListener("change", (event) => {
+  listen(document.getElementById("telemetry-accept-button"), "click", () => void run(() => window.levik.updateSettings({ connectionTelemetry: true, telemetryNoticeShown: true })));
+  listen(document.getElementById("telemetry-decline-button"), "click", () => void run(() => window.levik.updateSettings({ connectionTelemetry: false, telemetryNoticeShown: true })));
+  listen(document.getElementById("telemetry-details-button"), "click", () => void run(() => window.levik.openExternal(TELEMETRY_DETAILS_URL)));
+  listen(document.getElementById("dns-server"), "change", (event) => {
+    const input = event.target as HTMLInputElement;
+    const dnsServer = input.value.trim();
+    void run(async () => {
+      try { await window.levik.updateSettings({ dnsServer }); }
+      finally { if (state) input.value = state.settings.dnsServer; }
+    });
+  });
+  listen(document.getElementById("routing-mode"), "change", (event) => {
     const routingMode = (event.target as HTMLSelectElement).value as AppSettings["routingMode"];
     void run(() => window.levik.updateSettings({ routingMode }));
   });
-  document.getElementById("theme")?.addEventListener("change", (event) => {
+  listen(document.getElementById("theme"), "change", (event) => {
     const theme = (event.target as HTMLSelectElement).value as AppSettings["theme"];
     void run(() => window.levik.updateSettings({ theme }));
   });
-  document.getElementById("split-tunnel-mode")?.addEventListener("change", (event) => {
+  listen(document.getElementById("split-tunnel-mode"), "change", (event) => {
     const splitTunnelMode = (event.target as HTMLSelectElement).value as AppSettings["splitTunnelMode"];
     void run(() => window.levik.updateSettings({ splitTunnelMode }));
   });
-  document.getElementById("process-picker-button")?.addEventListener("click", () => void openProcessDialog());
-  document.getElementById("close-process-dialog")?.addEventListener("click", closeProcessDialog);
-  document.getElementById("cancel-process-dialog")?.addEventListener("click", closeProcessDialog);
-  document.getElementById("process-dialog-backdrop")?.addEventListener("click", (event) => {
+  listen(document.getElementById("process-picker-button"), "click", () => void openProcessDialog());
+  listen(document.getElementById("close-process-dialog"), "click", closeProcessDialog);
+  listen(document.getElementById("cancel-process-dialog"), "click", closeProcessDialog);
+  listen(document.getElementById("process-dialog-backdrop"), "click", (event) => {
     if (event.target === event.currentTarget) closeProcessDialog();
   });
-  document.querySelectorAll<HTMLElement>("[data-process-name]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLElement>("[data-process-name]").forEach((button) => listen(button, "click", () => {
     const processName = button.dataset.processName;
     if (!processName) return;
     if (pendingProcesses.has(processName)) pendingProcesses.delete(processName);
@@ -1090,15 +1173,15 @@ function bindPageEvents(): void {
     const check = button.querySelector<HTMLElement>(".process-check");
     if (check) check.innerHTML = selected ? icon("check") : "";
   }));
-  document.getElementById("process-search-input")?.addEventListener("input", (event) => {
+  listen(document.getElementById("process-search-input"), "input", (event) => {
     processSearchQuery = (event.target as HTMLInputElement).value;
     applyProcessFilter();
   });
-  document.getElementById("save-process-dialog")?.addEventListener("click", () => void run(async () => {
+  listen(document.getElementById("save-process-dialog"), "click", () => void run(async () => {
     await window.levik.updateSettings({ splitTunnelProcesses: [...pendingProcesses].sort((left, right) => left.localeCompare(right)) });
     closeProcessDialog();
   }));
-  document.getElementById("browse-executable-button")?.addEventListener("click", () => void run(async () => {
+  listen(document.getElementById("browse-executable-button"), "click", () => void run(async () => {
     const selected = await window.levik.selectExecutable();
     if (!selected) return;
     pendingProcesses.add(selected.path ?? selected.name);
@@ -1107,69 +1190,73 @@ function bindPageEvents(): void {
     }
     render();
   }));
-  document.querySelectorAll<HTMLElement>("[data-devices-subscription-id]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLElement>("[data-devices-subscription-id]").forEach((button) => listen(button, "click", () => {
     devicesSubscriptionId = button.dataset.devicesSubscriptionId ?? null;
     render();
   }));
-  document.getElementById("close-devices-dialog")?.addEventListener("click", closeDevicesDialog);
-  document.getElementById("close-devices-dialog-footer")?.addEventListener("click", closeDevicesDialog);
-  document.getElementById("devices-dialog-backdrop")?.addEventListener("click", (event) => {
+  listen(document.getElementById("close-devices-dialog"), "click", closeDevicesDialog);
+  listen(document.getElementById("close-devices-dialog-footer"), "click", closeDevicesDialog);
+  listen(document.getElementById("devices-dialog-backdrop"), "click", (event) => {
     if (event.target === event.currentTarget) closeDevicesDialog();
   });
-  document.querySelectorAll<HTMLElement>("[data-revoke-device-id]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLElement>("[data-revoke-device-id]").forEach((button) => listen(button, "click", () => {
     const subscriptionId = button.dataset.revokeSubscriptionId;
     const deviceId = button.dataset.revokeDeviceId;
     if (!subscriptionId || !deviceId) return;
     const label = state?.account?.subscriptions.find((item) => item.uuid === subscriptionId)?.devices.items.find((item) => item.id === deviceId)?.label ?? "это устройство";
     if (confirm(`Отвязать «${label}» от подписки?`)) void run(() => window.levik.revokeDevice(subscriptionId, deviceId));
   }));
-  document.querySelectorAll<HTMLElement>("[data-shield-subscription-id]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLElement>("[data-shield-subscription-id]").forEach((button) => listen(button, "click", () => {
     const subscriptionId = button.dataset.shieldSubscriptionId;
     if (!subscriptionId) return;
     void run(() => window.levik.setSubscriptionShield(subscriptionId, button.dataset.shieldEnabled !== "true"));
   }));
-  document.querySelectorAll<HTMLElement>("[data-renew-subscription-id]").forEach((button) => button.addEventListener("click", () => run(() => window.levik.openCabinet("/dashboard/subscriptions"))));
-  document.getElementById("service-routes-button")?.addEventListener("click", () => run(() => window.levik.openCabinet("/dashboard/rules")));
-  document.getElementById("cabinet-button")?.addEventListener("click", () => run(() => window.levik.openCabinet("/dashboard")));
-  document.getElementById("home-road-cabinet-button")?.addEventListener("click", () => run(() => window.levik.openCabinet("/dashboard/road")));
-  document.getElementById("home-road-switch")?.addEventListener("click", () => void toggleHomeRoad());
-  document.querySelectorAll<HTMLElement>("[data-announcement-link]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLElement>("[data-renew-subscription-id]").forEach((button) => listen(button, "click", () => run(() => window.levik.openCabinet("/dashboard/subscriptions"))));
+  listen(document.getElementById("service-routes-button"), "click", () => run(() => window.levik.openCabinet("/dashboard/rules")));
+  listen(document.getElementById("cabinet-button"), "click", () => run(() => window.levik.openCabinet("/dashboard")));
+  listen(document.getElementById("home-road-cabinet-button"), "click", () => run(() => window.levik.openCabinet("/dashboard/road")));
+  listen(document.getElementById("home-road-switch"), "click", () => void toggleHomeRoad());
+  document.querySelectorAll<HTMLElement>("[data-announcement-link]").forEach((button) => listen(button, "click", () => {
     const url = button.dataset.announcementLink;
     if (url) void run(() => window.levik.openExternal(url));
   }));
-  document.querySelectorAll<HTMLElement>("[data-dismiss-announcement]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll<HTMLElement>("[data-dismiss-announcement]").forEach((button) => listen(button, "click", () => {
     const id = button.dataset.dismissAnnouncement;
     if (id) void run(() => window.levik.dismissAnnouncement(id));
   }));
-  document.getElementById("update-button")?.addEventListener("click", () => run(() => {
+  listen(document.getElementById("update-button"), "click", () => run(() => {
     if (state?.update.status === "downloaded") return window.levik.installUpdate();
     if (state?.update.status === "available") return window.levik.downloadUpdate();
     return window.levik.checkForUpdates();
   }));
-  document.getElementById("support-button")?.addEventListener("click", () => {
+  listen(document.getElementById("support-button"), "click", () => {
     supportDialog = { creating: false, url: null };
     render();
     void runDiagnosis();
   });
+  listen(document.getElementById("home-diagnosis-button"), "click", () => { supportDialog = { creating: false, url: null }; render(); void runDiagnosis(); });
+  listen(document.getElementById("diagnosis-devices"), "click", () => void run(() => window.levik.openCabinet("/dashboard/devices")));
+  listen(document.getElementById("diagnosis-renew"), "click", () => void run(() => window.levik.openCabinet("/dashboard/subscriptions")));
+  listen(document.getElementById("diagnosis-recheck"), "click", () => void runDiagnosis());
   const diagnosisButton = document.getElementById("diagnosis-action");
-  diagnosisButton?.addEventListener("click", () => {
-    const action = diagnosisButton.dataset.diagnosisAction;
+  listen(diagnosisButton, "click", () => {
+    const action = diagnosisButton?.dataset.diagnosisAction;
     if (isDiagnosisAction(action)) void applyDiagnosisAction(action);
   });
-  document.getElementById("close-support-dialog")?.addEventListener("click", closeSupportDialog);
-  document.getElementById("close-support-dialog-footer")?.addEventListener("click", closeSupportDialog);
-  document.getElementById("support-dialog-backdrop")?.addEventListener("click", (event) => {
+  listen(document.getElementById("close-support-dialog"), "click", closeSupportDialog);
+  listen(document.getElementById("close-support-dialog-footer"), "click", closeSupportDialog);
+  listen(document.getElementById("support-dialog-backdrop"), "click", (event) => {
     if (event.target === event.currentTarget && !supportDialog?.creating) closeSupportDialog();
   });
-  document.getElementById("support-without-report")?.addEventListener("click", () => run(() => window.levik.openExternal(SUPPORT_CHAT_URL)));
-  document.getElementById("open-support-chat")?.addEventListener("click", () => run(() => window.levik.openExternal(SUPPORT_CHAT_URL)));
-  document.getElementById("create-support-report")?.addEventListener("click", () => void createSupportReport());
-  document.getElementById("support-link")?.addEventListener("focus", (event) => (event.target as HTMLInputElement).select());
-  document.getElementById("copy-support-link")?.addEventListener("click", () => {
+  listen(document.getElementById("support-without-report"), "click", () => run(() => window.levik.openExternal(SUPPORT_CHAT_URL)));
+  listen(document.getElementById("open-support-chat"), "click", () => run(() => window.levik.openExternal(SUPPORT_CHAT_URL)));
+  listen(document.getElementById("create-support-report"), "click", () => void createSupportReport());
+  listen(document.getElementById("support-link"), "focus", (event) => (event.target as HTMLInputElement).select());
+  listen(document.getElementById("copy-support-link"), "click", () => {
     const url = supportDialog?.url;
     if (url) void run(() => navigator.clipboard.writeText(url));
   });
-  document.getElementById("logout-button")?.addEventListener("click", () => {
+  listen(document.getElementById("logout-button"), "click", () => {
     if (confirm("Выйти из Levik Account на этом компьютере? Текущий VPN-туннель будет остановлен.")) void run(() => window.levik.logout());
   });
   pairingUi.bind();
@@ -1339,7 +1426,7 @@ function applyServerFilter(): void {
 }
 
 function snapshotRenderKey(snapshot: AppSnapshot): string {
-  const { downloadBytes: _downloadBytes, uploadBytes: _uploadBytes, logs: _logs, drop, ...renderedState } = snapshot;
+  const { downloadBytes: _downloadBytes, uploadBytes: _uploadBytes, trafficHistory: _trafficHistory, logs: _logs, drop, ...renderedState } = snapshot;
   // Transfer progress changes many times a second: updateLiveData() writes it in place.
   const transfers = drop.transfers.map(({ doneBytes: _doneBytes, bytesPerSecond: _rate, ...rest }) => rest);
   return JSON.stringify({ ...renderedState, drop: { ...drop, transfers } });
@@ -1347,6 +1434,7 @@ function snapshotRenderKey(snapshot: AppSnapshot): string {
 
 function updateLiveData(): void {
   if (!state) return;
+  updateTrafficHistory(root, state.trafficHistory ?? [], formatBytes);
   document.querySelectorAll<HTMLElement>("[data-session-duration]").forEach((element) => {
     element.textContent = formatDuration(sessionSeconds());
   });
@@ -1400,7 +1488,7 @@ function statusTitle(status: AppSnapshot["status"]): string {
 }
 
 function routingTitle(mode: AppSettings["routingMode"]): string {
-  return ({ global: "Global", bypassRu: "Bypass RU", blockedOnly: "Anti-Block" })[mode];
+  return ({ global: "Весь трафик", bypassRu: "Сайты вне России", blockedOnly: "Выбранные сайты" })[mode];
 }
 
 function serverProtocol(server: TunnelServer): string {

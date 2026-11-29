@@ -1,0 +1,1 @@
+export const XRAY_STATS_ENDPOINT = "127.0.0.1:47185";

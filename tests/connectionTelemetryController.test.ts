@@ -109,9 +109,10 @@ describe("macOS connection telemetry", () => {
     Reflect.set(controller, "telemetry", telemetry);
     Reflect.apply(Reflect.get(controller, "bindCoreEvents") as () => void, controller, []);
     Reflect.set(controller, "profile", { subscriptionId: "sub", servers: [first, second] });
-    const state = Reflect.get(controller, "state") as { servers: TunnelServer[]; selectedServerId: string | null; serverLatencies: Record<string, number>; settings: Record<string, unknown> };
+    const state = Reflect.get(controller, "state") as { servers: TunnelServer[]; selectedServerId: string | null; selectedSubscriptionId: string | null; serverLatencies: Record<string, number>; settings: Record<string, unknown> };
     state.servers = [first, second];
     state.selectedServerId = first.id;
+    state.selectedSubscriptionId = "sub";
     state.serverLatencies = { [first.id]: 10, [second.id]: 20 };
     state.settings = { ...state.settings, automaticServer: false, connectionTelemetry: true, telemetryNoticeShown: true, ...settings };
     const current = () => Reflect.get(telemetry, "session") as SessionRecorder | null;
@@ -183,12 +184,13 @@ describe("macOS connection telemetry", () => {
     Reflect.set(controller, "protocolHistory", {
       networkKey: () => "0123456789abcdef", current: () => ({ networks: [], winners: {} }), localSalt: () => "salt", update: vi.fn(async () => undefined),
     });
-    const refreshLiveLoad = vi.spyOn(controller as unknown as { refreshLiveLoad: () => Promise<void> }, "refreshLiveLoad").mockResolvedValue();
+    const refreshLiveLoad = vi.spyOn(controller as unknown as { refreshLiveLoad: () => Promise<void> }, "refreshLiveLoad")
+      .mockImplementation(() => new Promise<void>(() => {}));
     xray.start.mockRejectedValueOnce(new Error("VPN-сервер не передаёт данные. Выберите другой сервер."));
     await controller.connect();
     const session = current()!;
 
-    expect(refreshLiveLoad).toHaveBeenCalled();
+    expect(refreshLiveLoad).not.toHaveBeenCalled();
     expect(controller.snapshot()).toMatchObject({ status: "connected", selectedServerId: second.id });
     const timeline = session.snapshot().timeline;
     expect(timeline.map((event) => event.e)).toEqual(["attempt", "attempt_failed", "attempt", "connected"]);

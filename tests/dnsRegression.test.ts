@@ -69,6 +69,18 @@ async function ready(child: ChildProcessWithoutNullStreams): Promise<void> {
 }
 
 describe("DNS regression", () => {
+  it.each([
+    ["94.140.14.14", "https://dns.adguard-dns.com/dns-query", { "dns.adguard-dns.com": "94.140.14.14" }],
+    ["203.0.113.53", "https://203.0.113.53/dns-query", undefined],
+  ])("keeps the selected DNS resolver %s when DoH is enabled", (dnsServer, endpoint, hosts) => {
+    const prepared = profile();
+    const server = prepared.servers[0]!;
+    const config = buildXrayConfig(prepared, server, { ...settings, dnsServer });
+    expect(config.dns).toMatchObject({ servers: [endpoint] });
+    if (hosts) expect(config.dns).toHaveProperty("hosts", hosts);
+    else expect(config.dns).not.toHaveProperty("hosts");
+  });
+
   it("keeps DoH failover encrypted and intercepts DNS before bypass rules", () => {
     const prepared = profile();
     const server = prepared.servers[0]!;
@@ -78,7 +90,7 @@ describe("DNS regression", () => {
     expect(dnsIndex).toBeGreaterThanOrEqual(0);
     expect(dnsIndex).toBeLessThan(rules.findIndex((rule) => rule.ip));
     expect(config.dns).toMatchObject({
-      tag: "levik-dns", servers: ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
+      tag: "levik-dns", servers: ["https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query"],
     });
     expect(rules).toContainEqual({ type: "field", inboundTag: ["levik-dns"], outboundTag: server.tag });
   });

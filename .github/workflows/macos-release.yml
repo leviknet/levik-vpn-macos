@@ -62,7 +62,10 @@ jobs:
       - run: npm run download:trusttunnel
       - run: npm run lint
       - run: npm run build
-      # Bound process contention for desktop and OS fixtures on hosted runners.
+      - name: Run unit and runtime tests
+        run: npm test -- --maxWorkers=2
+        env:
+          LEVIK_TEST_XRAY: vendor/xray/darwin-${{ matrix.arch }}/xray
       - name: Prepare Apple notarization
         if: env.CSC_LINK != ''
         shell: bash

@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import { ServiceRouteSession } from "./serviceRouteSession";
 import type { ServiceRouteStatus } from "./serviceRoutes";
 import { app } from "electron";
@@ -194,10 +195,15 @@ export function xrayConfigArguments(validateOnly: boolean): string[] {
 }
 
 function dnsServerFromConfig(config: Record<string, unknown>): string {
-  const dns = config.dns;
-  if (typeof dns === "object" && dns !== null && "servers" in dns && Array.isArray(dns.servers)) {
-    const server = dns.servers.find((item: unknown) => typeof item === "string" && /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(item));
-    if (typeof server === "string") return server;
+  const inbounds = config.inbounds;
+  if (Array.isArray(inbounds)) {
+    for (const inbound of inbounds) {
+      if (!inbound || typeof inbound !== "object" || inbound.protocol !== "tun") continue;
+      const settings: unknown = inbound.settings;
+      if (!settings || typeof settings !== "object" || !("dns" in settings) || !Array.isArray(settings.dns)) continue;
+      const address: unknown = settings.dns[0];
+      if (typeof address === "string" && isIPv4(address)) return address;
+    }
   }
   return "1.1.1.1";
 }

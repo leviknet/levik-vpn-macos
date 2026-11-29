@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, dialog } from 'electron';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { connect, type Socket } from 'node:net';
@@ -71,9 +71,22 @@ export class HelperClient {
     this.close(new Error('VPN-помощник остановлен'));
   }
 
+  private explainedAuthorization = false;
+
   private async launch(): Promise<void> {
     if (process.platform !== 'darwin' || !app.isPackaged) throw new Error('Для VPN установите собранное macOS-приложение в «Программы»');
     if (!app.getPath('exe').startsWith('/Applications/')) throw new Error('Переместите Levik VPN в «Программы» и запустите оттуда');
+    if (!this.explainedAuthorization) {
+      const answer = await dialog.showMessageBox({
+        type: 'info',
+        message: 'Разрешите настроить VPN',
+        detail: 'macOS попросит пароль администратора. Он нужен, чтобы настроить сетевое подключение и защиту от утечек.',
+        buttons: ['Продолжить', 'Отмена'],
+        cancelId: 1,
+      });
+      if (answer.response !== 0) throw new Error('Подключение отменено');
+      this.explainedAuthorization = true;
+    }
     const executable = join(process.resourcesPath, 'native', 'levik-helper');
     const command = `${quoteShellArgument(executable)} --serve ${process.pid} >/dev/null 2>&1 &`;
     try {

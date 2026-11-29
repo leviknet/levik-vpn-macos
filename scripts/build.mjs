@@ -1,6 +1,8 @@
 import { cp, mkdir, rm } from "node:fs/promises";
 import { build } from "esbuild";
+import { verifyDesktopCore } from "../src/desktop-core/verify.mjs";
 
+await verifyDesktopCore();
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist/main", { recursive: true });
 await mkdir("dist/renderer", { recursive: true });

@@ -1,3 +1,5 @@
+import { DESKTOP_IPC } from "../desktop-core/shared/ipc";
+import type { DailyTraffic } from "../desktop-core/shared/contracts";
 import type { GuestSnapshot } from "./sharing";
 import type { ServiceRouteStatus } from "./serviceRoutes";
 import type { DropAnswer, DropControl, DropSnapshot } from "./drop";
@@ -119,6 +121,7 @@ export interface AppSettings {
   autoReconnect: boolean;
   killSwitch: boolean;
   useDoh: boolean;
+  autoInstallUpdates?: boolean;
   dnsServer: string;
   theme: ThemeMode;
   launchAtLogin: boolean;
@@ -172,6 +175,7 @@ export interface AppSnapshot {
   sessionStartedAt: number | null;
   downloadBytes: number;
   uploadBytes: number;
+  trafficHistory?: readonly DailyTraffic[];
   logs: string[];
   busy: boolean;
   announcements: AppAnnouncement[];
@@ -187,11 +191,16 @@ export interface AppSnapshot {
   loginPending: boolean;
   /** null until the account says whether the road is offered. */
   homeRoad: HomeRoadSnapshot | null;
+  pauseUntil?: number | null;
+  updateNews?: { version: string; title: string | null; notes: string | null };
   update: {
     status: UpdateStatus;
     version: string | null;
     progress: number | null;
     message: string | null;
+    required?: boolean;
+    releaseTitle?: string | null;
+    releaseNotes?: string | null;
   };
 }
 
@@ -322,51 +331,8 @@ export interface LevikDesktopApi {
 }
 
 export const IPC = {
-  snapshot: "levik:snapshot",
-  login: "levik:login",
-  cancelLogin: "levik:cancel-login",
-  logout: "levik:logout",
-  refreshAccount: "levik:refresh-account",
-  selectSubscription: "levik:select-subscription",
-  selectServer: "levik:select-server",
-  selectCountry: "levik:select-country",
-  selectAutomatic: "levik:select-automatic",
-  connect: "levik:connect",
-  disconnect: "levik:disconnect",
+  ...DESKTOP_IPC,
   connectGuest: "levik:guest-connect",
   disconnectGuest: "levik:guest-disconnect",
   importGuestInvite: "levik:guest-import",
-  updateSettings: "levik:update-settings",
-  openExternal: "levik:open-external",
-  listProcesses: "levik:list-processes",
-  selectExecutable: "levik:select-executable",
-  pingServers: "levik:ping-servers",
-  revokeDevice: "levik:revoke-device",
-  setSubscriptionShield: "levik:set-subscription-shield",
-  authorizeActivation: "levik:authorize-activation",
-  signInWithPairingCode: "levik:sign-in-with-pairing-code",
-  createDevicePairing: "levik:create-device-pairing",
-  devicePairingStatus: "levik:device-pairing-status",
-  cancelDevicePairing: "levik:cancel-device-pairing",
-  checkForUpdates: "levik:check-for-updates",
-  downloadUpdate: "levik:download-update",
-  installUpdate: "levik:install-update",
-  createSupportReport: "levik:create-support-report",
-  diagnose: "levik:diagnose",
-  applyDiagnosisAction: "levik:apply-diagnosis-action",
-  dismissAnnouncement: "levik:dismiss-announcement",
-  openCabinet: "levik:open-cabinet",
-  setHomeRoad: "levik:set-home-road",
-  refreshDrop: "levik:refresh-drop",
-  sendDropFiles: "levik:send-drop-files",
-  answerDrop: "levik:answer-drop",
-  controlDrop: "levik:control-drop",
-  chooseDropFolder: "levik:choose-drop-folder",
-  showDropFiles: "levik:show-drop-files",
-  answerApproval: "levik:answer-approval",
-  refreshRemote: "levik:refresh-remote",
-  sendRemoteCommand: "levik:send-remote-command",
-  openRemoteNote: "levik:open-remote-note",
-  snapshotChanged: "levik:snapshot-changed",
-  navigate: "levik:navigate",
 } as const;

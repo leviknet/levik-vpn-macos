@@ -53,6 +53,13 @@ app.whenReady().then(async () => {
   updateTray(controller.snapshot());
   mainWindow.show();
   started = true;
+  if (app.isPackaged && !app.getPath("exe").startsWith("/Applications/")) {
+    void dialog.showMessageBox(mainWindow, {
+      type: "info",
+      message: "Переместите Levik VPN в «Программы»",
+      detail: "Откройте Levik VPN из папки «Программы», чтобы подключить VPN и получать обновления.",
+    });
+  }
   if (pendingLink) {
     const tab = pendingLink;
     pendingLink = null;
@@ -75,7 +82,19 @@ app.on("before-quit", (event) => {
   if (quitting || !controller) return;
   event.preventDefault();
   quitting = true;
-  void controller.shutdown().finally(() => app.quit());
+  if (controller.hasUpdateReadyOnQuit()) {
+    void controller.installUpdate().catch(() => {
+      quitting = false;
+      showWindow();
+      dialog.showErrorBox("Обновление не установлено", "Повторите установку на Главной или отключите обновления при выходе в настройках.");
+    });
+    return;
+  }
+  void controller.shutdown().then(() => app.quit()).catch(() => {
+    quitting = false;
+    showWindow();
+    dialog.showErrorBox("Не удалось снять защиту сети", "Повторите отключение VPN перед выходом, чтобы не оставить сеть заблокированной.");
+  });
 });
 
 function createWindow(): BrowserWindow {
@@ -140,23 +159,77 @@ function updateTray(snapshot?: AppSnapshot): void {
   }
   const status = snapshot?.status ?? "disconnected";
   const server = snapshot?.servers.find((item) => item.id === snapshot.selectedServerId);
-  const key = `${status}\0${server?.id ?? ""}`;
+  const favorites = new Set(snapshot?.settings.favoriteServerIds ?? []);
+  const countries = [...new Set((snapshot?.servers ?? []).filter((item) => favorites.has(item.id))
+    .map((item) => item.countryCode.toUpperCase()).filter((code) => /^[A-Z]{2}$/.test(code)))];
+  const available = snapshot?.sessionAvailable === true && !snapshot.guest;
+  const key = JSON.stringify([status, server?.id, snapshot?.settings.routingMode, countries, available, snapshot?.pauseUntil]);
   if (key === lastTrayKey) return;
   lastTrayKey = key;
   tray.setImage(trayIcon(status));
   const statusText = trayStatus(status);
   tray.setToolTip(`Levik VPN — ${statusText}${server ? ` · ${server.name}` : ""}`);
   const transitional = ["connecting", "reconnecting", "disconnecting"].includes(status);
+  const actions: Electron.MenuItemConstructorOptions[] = [];
+  if (available && snapshot) {
+    if (snapshot.pauseUntil) {
+      const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" }).format(snapshot.pauseUntil);
+      actions.push({ label: `Пауза до ${time}`, enabled: false });
+    } else if (status === "connected") {
+      actions.push({
+        label: "Пауза VPN",
+        submenu: ([15, 60] as const).map((minutes) => ({
+          label: minutes === 15 ? "На 15 минут" : "На 1 час",
+          click: () => runTrayAction(() => controller?.pauseVpn(minutes)),
+        })),
+      });
+    }
+    const labels = new Intl.DisplayNames(["ru"], { type: "region" });
+    if (countries.length) {
+      actions.push({
+        label: "Избранные страны",
+        enabled: !transitional,
+        submenu: countries.map((country) => ({
+          label: labels.of(country) ?? country,
+          click: () => runTrayAction(() => controller?.chooseCountry(country)),
+        })),
+      });
+    }
+    const modes = [
+      ["global", "Весь трафик"], ["bypassRu", "Сайты вне России"], ["blockedOnly", "Выбранные сайты"],
+    ] as const;
+    actions.push({
+      label: "Режим VPN",
+      enabled: !transitional,
+      submenu: modes.map(([routingMode, label]) => ({
+        label, type: "radio", checked: snapshot.settings.routingMode === routingMode,
+        click: () => runTrayAction(() => controller?.updateSettings({ routingMode })),
+      })),
+    });
+  }
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: mainWindow?.isVisible() ? "Скрыть Levik VPN" : "Открыть Levik VPN", click: () => toggleWindow() },
     { type: "separator" },
     { label: "Подключить", enabled: !transitional && status !== "connected", click: () => void controller?.connect() },
-    { label: "Отключить", enabled: !transitional && status === "connected", click: () => void controller?.disconnect() },
+    { label: "Отключить", enabled: status === "connected" || status === "error", click: () => {
+      void controller?.disconnect().catch(() => {
+        showWindow();
+        dialog.showErrorBox("Не удалось отключить VPN", "Повторите отключение, чтобы снять защиту сети.");
+      });
+    } },
     { type: "separator" },
+    ...actions,
     { label: "Мои правила…", click: () => void (controller ? openCabinet(controller, "/dashboard/rules") : Promise.resolve()).catch(() => showWindow()) },
     { type: "separator" },
     { label: "Выход", click: requestQuit },
   ]));
+}
+
+function runTrayAction(operation: () => Promise<unknown> | undefined): void {
+  void operation()?.catch((error: unknown) => {
+    showWindow();
+    dialog.showErrorBox("Не удалось выполнить действие", error instanceof Error ? error.message : "Повторите действие в приложении.");
+  });
 }
 
 function trayIcon(status: ConnectionStatus): Electron.NativeImage {

@@ -1,6 +1,7 @@
 import { connect, constants, type ClientHttp2Session } from "node:http2";
 
-export const XRAY_STATS_ENDPOINT = "127.0.0.1:47185";
+import { XRAY_STATS_ENDPOINT } from "../../desktop-core/main/vpn/xrayStatsEndpoint";
+export { XRAY_STATS_ENDPOINT } from "../../desktop-core/main/vpn/xrayStatsEndpoint";
 const QUERY_STATS_PATH = "/xray.app.stats.command.StatsService/QueryStats";
 const MAX_GRPC_RESPONSE_BYTES = 256 * 1024;
 

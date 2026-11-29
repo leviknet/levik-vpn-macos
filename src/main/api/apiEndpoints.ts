@@ -1,5 +1,9 @@
 import { serviceEndpoints } from "../platform/serviceEndpoints";
 
+const DISCOVERY_TIMEOUT_MS = 4_500;
+const VERIFIED_ORIGIN_MS = 60_000;
+const FAILED_ORIGIN_MS = 15_000;
+
 export const DEFAULT_API_ORIGIN = "https://api.cloudnote-sync.xyz";
 
 export class ApiEndpoints {
@@ -8,6 +12,7 @@ export class ApiEndpoints {
   private selected: URL | null = null;
   private verifiedUntil = 0;
   private pending: Promise<URL> | null = null;
+  private readonly failed = new Map<string, number>();
 
   constructor(baseUrl: string, private readonly refreshEndpoints: () => Promise<boolean> = async () => false) {
     const origin = new URL(baseUrl);
@@ -20,57 +25,92 @@ export class ApiEndpoints {
     this.fixed = baseUrl === DEFAULT_API_ORIGIN ? null : origin;
   }
 
-  invalidate(): void {
+  invalidate(origin: URL): void {
+    if (origin !== this.selected) return;
+    this.failed.set(origin.origin, Date.now() + FAILED_ORIGIN_MS);
     this.selected = null;
     this.verifiedUntil = 0;
   }
 
   async resolve(): Promise<URL> {
     if (this.fixed) return this.fixed;
-    if (this.selected && Date.now() < this.verifiedUntil) return this.selected;
+    if (this.selected && Date.now() < this.verifiedUntil && this.activeOrigin(this.selected)) return this.selected;
     if (!this.pending) {
-      this.pending = this.probeWithRefresh().finally(() => { this.pending = null; });
+      this.pending = this.discover().finally(() => { this.pending = null; });
     }
     return this.pending;
   }
 
-  /** When every known host fails, a newer signed document may name working ones. */
-  private async probeWithRefresh(): Promise<URL> {
+  private activeOrigin(origin: URL): boolean {
+    return serviceEndpoints().apiOrigins.includes(origin.origin);
+  }
+
+  private async discover(): Promise<URL> {
+    const controller = new AbortController();
+    const unavailable = new Error("Levik API is unavailable");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(unavailable), DISCOVERY_TIMEOUT_MS);
+    });
     try {
-      return await this.probe();
-    } catch (error) {
-      if (!await this.refreshEndpoints()) throw error;
-      return this.probe();
+      let origin = await Promise.race([this.probeWithRefresh(controller.signal), timeout]);
+      if (!this.activeOrigin(origin)) origin = await Promise.race([this.probe(controller.signal), timeout]);
+      if (!this.activeOrigin(origin)) throw unavailable;
+      this.selected = origin;
+      this.verifiedUntil = Date.now() + VERIFIED_ORIGIN_MS;
+      return origin;
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
     }
   }
 
-  private async probe(): Promise<URL> {
-    for (const value of serviceEndpoints().apiOrigins) {
-      const origin = new URL(value);
-      try {
-        // Discover availability without tokens or device identifiers, before
-        // sending a signed operation. Never replay a possibly completed POST.
+  /** When every known host fails, a newer signed document may name working ones. */
+  private async probeWithRefresh(signal: AbortSignal): Promise<URL> {
+    try {
+      return await this.probe(signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!await this.refreshEndpoints()) throw error;
+      signal.throwIfAborted();
+      return this.probe(signal);
+    }
+  }
+
+  private async probe(signal: AbortSignal): Promise<URL> {
+    const now = Date.now();
+    for (const [origin, retryAt] of this.failed) {
+      if (retryAt <= now) this.failed.delete(origin);
+    }
+    const origins = serviceEndpoints().apiOrigins;
+    const preferred = origins.filter((origin) => !this.failed.has(origin));
+    try {
+      return await Promise.any((preferred.length ? preferred : origins).map(async (value) => {
+        const origin = new URL(value);
+        // Discover availability without credentials before sending a signed
+        // operation. A failed POST is never replayed on a different origin.
         const response = await fetch(new URL("/api/health", origin), {
           method: "GET",
           credentials: "omit",
           redirect: "error",
           cache: "no-store",
           headers: { Accept: "application/json" },
-          signal: AbortSignal.timeout(8_000),
+          signal,
         });
-        if (!response.ok || !response.headers.get("content-type")?.includes("application/json") ||
-            Number(response.headers.get("content-length") ?? "0") > 1_024) continue;
+        if (!response.ok || !response.headers.get("content-type")?.toLowerCase().includes("application/json")
+            || Number(response.headers.get("content-length") ?? "0") > 1_024) {
+          throw new Error("Invalid health response");
+        }
         const body = await response.text();
-        if (body.length > 1_024) continue;
-        const value: unknown = JSON.parse(body);
-        if (typeof value !== "object" || value === null || !("ok" in value) || value.ok !== true) continue;
-        this.selected = origin;
-        this.verifiedUntil = Date.now() + 60_000;
+        if (body.length > 1_024) throw new Error("Invalid health response");
+        const health: unknown = JSON.parse(body);
+        if (typeof health !== "object" || health === null || !("ok" in health) || health.ok !== true) {
+          throw new Error("Invalid health response");
+        }
         return origin;
-      } catch {
-        // Try only signed or built-in origins; HTTPS verification stays on.
-      }
+      }));
+    } catch {
+      throw new Error("Levik API is unavailable");
     }
-    throw new Error("Levik API is unavailable");
   }
 }

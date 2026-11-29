@@ -206,19 +206,30 @@ export class MobileApiClient {
     const origin = await this.endpoints.resolve();
     const url = new URL("/api/mobile/v1/events", origin);
     const signed = this.signer.sign("GET", url.pathname, accessToken, Buffer.alloc(0));
-    const response = await fetch(url, {
-      method: "GET",
-      redirect: "error",
-      signal,
-      headers: { ...this.headers(signed, accessToken), Accept: "text/event-stream" },
-    });
-    if (response.status === 401) throw new MobileApiError("Сессия истекла. Войдите снова.", 401, true);
-    const contentType = response.headers.get("content-type") ?? "";
-    if (!response.ok || !response.body || !contentType.toLowerCase().startsWith("text/event-stream")) {
-      await response.body?.cancel().catch(() => {});
-      throw new MobileApiError("Канал событий недоступен", response.status);
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        redirect: "error",
+        signal,
+        headers: { ...this.headers(signed, accessToken), Accept: "text/event-stream" },
+      });
+      const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+      if (!response.redirected && response.status === 401 && contentType.includes("json")
+          && Number(response.headers.get("content-length") ?? "0") <= 4_096) {
+        const raw = await response.text();
+        if (raw.length <= 4_096 && apiFailureCode(parseResponseJson(raw, response.status)) === "unauthorized") {
+          throw new MobileApiError("Сессия истекла. Войдите снова.", 401, true);
+        }
+      }
+      if (!response.ok || !response.body || !contentType.startsWith("text/event-stream") || response.redirected) {
+        await response.body?.cancel().catch(() => {});
+        throw new MobileApiError("Канал событий недоступен", response.status);
+      }
+      return response.body;
+    } catch (error) {
+      if (!signal.aborted && !isAuthenticationRejected(error)) this.endpoints.invalidate(origin);
+      throw error;
     }
-    return response.body;
   }
 
   /** A one-time link that opens the website signed in to the same account. */
@@ -273,35 +284,27 @@ export class MobileApiClient {
       const response = await fetch(url, requestInit);
       const maxResponseBytes = path === "/api/mobile/v1/tunnel-profile" ? 36 * 1024 * 1024 : 4 * 1024 * 1024;
       const contentLength = Number(response.headers.get("content-length") ?? "0");
-      if (contentLength > maxResponseBytes) throw new MobileApiError("Ответ API слишком большой", response.status);
+      if (contentLength > maxResponseBytes) throw new InvalidApiResponse("Ответ API слишком большой", response.status);
       const contentType = response.headers.get("content-type") ?? "";
-      if (!contentType.toLowerCase().includes("json")) {
-        throw new MobileApiError("API вернул неожиданный формат", response.status);
+      if (response.redirected || (response.status >= 300 && response.status < 400) || !contentType.toLowerCase().includes("json")) {
+        throw new InvalidApiResponse("API вернул неожиданный формат", response.status);
       }
       const raw = await response.text();
-      if (Buffer.byteLength(raw) > maxResponseBytes) throw new MobileApiError("Ответ API слишком большой", response.status);
-      let decoded: unknown;
-      try {
-        decoded = JSON.parse(raw);
-      } catch {
-        throw new MobileApiError("API вернул повреждённый JSON", response.status);
-      }
+      if (Buffer.byteLength(raw) > maxResponseBytes) throw new InvalidApiResponse("Ответ API слишком большой", response.status);
+      const decoded = parseResponseJson(raw, response.status);
       if (!response.ok) {
-        const code = isRecord(decoded) && decoded.ok === false && isRecord(decoded.error) && typeof decoded.error.code === "string"
-          ? decoded.error.code
-          : `http_${response.status}`;
-        throw new MobileApiError(
-          apiErrorMessage(code),
-          response.status,
-          code === "unauthorized",
-          code,
-        );
+        const code = apiFailureCode(decoded);
+        if (!code) {
+          const fallback = `http_${response.status}`;
+          throw new InvalidApiResponse(apiErrorMessage(fallback), response.status, false, fallback);
+        }
+        throw new MobileApiError(apiErrorMessage(code), response.status, code === "unauthorized", code);
       }
-      if (!isRecord(decoded) || decoded.ok !== true) throw new MobileApiError("API отклонил ответ", response.status);
+      if (!isRecord(decoded) || decoded.ok !== true) throw new InvalidApiResponse("API отклонил ответ", response.status);
       return decoded as Response;
     } catch (error) {
+      if (!(error instanceof MobileApiError) || error instanceof InvalidApiResponse) this.endpoints.invalidate(origin);
       if (error instanceof MobileApiError) throw error;
-      this.endpoints.invalidate();
       if ((error as Error).name === "AbortError") throw new MobileApiError("Превышено время ожидания сети");
       throw new MobileApiError("Не удалось связаться с Levik VPN");
     } finally {
@@ -309,6 +312,21 @@ export class MobileApiClient {
       body.fill(0);
     }
   }
+}
+
+class InvalidApiResponse extends MobileApiError {}
+
+function parseResponseJson(raw: string, status: number): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new InvalidApiResponse("API вернул повреждённый JSON", status);
+  }
+}
+
+function apiFailureCode(value: unknown): string | null {
+  return isRecord(value) && value.ok === false && isRecord(value.error) && typeof value.error.code === "string"
+    ? value.error.code : null;
 }
 
 export function isAuthenticationRejected(error: unknown): boolean {

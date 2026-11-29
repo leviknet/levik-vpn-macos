@@ -20,6 +20,158 @@ vi.mock("../src/main/update/appUpdater", () => ({
 import { AppController } from "../src/main/appController";
 import { nodeIdForHost } from "../src/main/platform/favoriteNodes";
 
+describe("timed VPN pause", () => {
+  it("waits until the scheduled time and ignores automatic connects during pause", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const controller = new AppController();
+      const state = Reflect.get(controller, "state");
+      state.status = "connected";
+      Reflect.set(controller, "xray", { isRunning: () => false });
+      const stop = vi.fn(async () => { state.status = "disconnected"; });
+      Reflect.set(controller, "stopConnection", stop);
+
+      await controller.pauseVpn(15);
+      expect(stop).toHaveBeenCalledWith("user", "pause");
+      expect(controller.snapshot().pauseUntil).toBe(Date.now() + 15 * 60_000);
+      // No loaded profile: accidentally entering normal connect would throw.
+      await expect(controller.connect("auto_connect")).resolves.toBeUndefined();
+      const connect = vi.spyOn(controller, "connect").mockResolvedValue();
+      await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
+      expect(connect).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(connect).toHaveBeenCalledExactlyOnceWith("auto_connect");
+      expect(controller.snapshot().pauseUntil).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the scheduled reconnect when the user connects manually", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const controller = new AppController();
+      const state = Reflect.get(controller, "state");
+      state.status = "connected";
+      Reflect.set(controller, "xray", { isRunning: () => true });
+      Reflect.set(controller, "stopConnection", vi.fn(async () => {}));
+      await controller.pauseVpn(60);
+      const connect = vi.spyOn(controller, "connect");
+      await controller.connect();
+      expect(controller.snapshot().pauseUntil).toBeNull();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(connect).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("desktop update preferences", () => {
+  it("installs at exit only when enabled and the update is ready", () => {
+    const controller = new AppController();
+    const state = Reflect.get(controller, "state");
+    const snapshot = vi.fn(() => ({ status: "downloaded" }));
+    Reflect.set(controller, "updater", { snapshot });
+    expect(controller.hasUpdateReadyOnQuit()).toBe(false);
+    state.settings = { ...state.settings, autoInstallUpdates: true };
+    expect(controller.hasUpdateReadyOnQuit()).toBe(true);
+    snapshot.mockReturnValue({ status: "downloading" });
+    expect(controller.hasUpdateReadyOnQuit()).toBe(false);
+  });
+
+  it("shows saved update notes only after the target version is installed", async () => {
+    const controller = new AppController();
+    const remove = vi.fn(async () => {});
+    const load = vi.fn(async () => JSON.stringify({ version: "9.9.999", title: "Новое", notes: "Новые настройки" }));
+    Reflect.set(controller, "loadString", load);
+    Reflect.set(controller, "secureStore", { remove });
+    const readNotice = Reflect.get(controller, "loadUpdateNews") as () => Promise<void>;
+    await readNotice.call(controller);
+    expect(controller.snapshot().updateNews).toBeUndefined();
+    expect(remove).not.toHaveBeenCalled();
+
+    const { appVersion: version } = controller.snapshot();
+    load.mockResolvedValueOnce(JSON.stringify({ version, title: "Новое", notes: "Новые настройки" }));
+    await readNotice.call(controller);
+    expect(controller.snapshot().updateNews).toEqual({ version, title: "Новое", notes: "Новые настройки" });
+    expect(remove).toHaveBeenCalledExactlyOnceWith("update_news");
+  });
+});
+
+describe("hard protocol restrictions", () => {
+  const vless = { id: "primary", tag: "primary", name: "Primary", countryCode: "DE", outbound: { protocol: "vless", streamSettings: { network: "xhttp" } } };
+  const other = { id: "reserve", tag: "reserve", name: "Reserve", countryCode: "FI", outbound: { protocol: "hysteria2" } };
+  function restricted() {
+    const controller = new AppController();
+    const state = Reflect.get(controller, "state");
+    Object.assign(state, { servers: [vless, other], selectedServerId: vless.id });
+    state.settings = { ...state.settings, automaticServer: true };
+    Reflect.set(controller, "remoteStored", { fetchedAt: Date.now(), config: { maintenance: [], nodeLoad: {},
+      disabledProtocols: { global: ["vless-xhttp"], operator: [] } } });
+    return { controller, state };
+  }
+
+  it("rejects a disabled manual choice and leaves a permitted automatic candidate", async () => {
+    const { controller } = restricted();
+    await expect(controller.chooseServer(vless.id)).rejects.toThrow("протокол временно недоступен");
+    expect(controller.snapshot().settings.automaticServer).toBe(true);
+    const candidates = Reflect.get(controller, "automaticCandidates") as (servers: Array<typeof vless | typeof other>) => unknown[];
+    expect(candidates.call(controller, [vless, other])).toEqual([other]);
+  });
+
+  it("replaces a newly disabled Auto transport and stops a manual session with no allowed target", async () => {
+    const { controller, state } = restricted();
+    state.status = "connected";
+    Reflect.set(controller, "lastConfig", {});
+    Reflect.set(controller, "xray", { isRunning: () => true });
+    const replace = vi.spyOn(controller, "selectServer").mockResolvedValue();
+    const stop = vi.fn(async () => {});
+    Reflect.set(controller, "stopTunnelForReplacement", stop);
+    const enforce = Reflect.get(controller, "enforceProtocolRestrictions") as () => Promise<boolean>;
+
+    expect(await enforce.call(controller)).toBe(true);
+    expect(replace).toHaveBeenCalledExactlyOnceWith(other.id);
+
+    state.settings.automaticServer = false;
+    expect(await enforce.call(controller)).toBe(true);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(controller.snapshot()).toMatchObject({ status: "error", sessionStartedAt: null });
+  });
+});
+
+describe("DNS settings sync rollout", () => {
+  it.each([false, true])("only sends a preset when Air advertises support (enabled: %s)", async (enabled) => {
+    const controller = new AppController();
+    const state = Reflect.get(controller, "state");
+    state.settings = { ...state.settings, syncSettings: true };
+    Reflect.set(controller, "accessToken", "test-token");
+    Reflect.set(controller, "identity", { deviceId: () => "test-device" });
+    Reflect.set(controller, "favoritesJoined", true);
+    Reflect.set(controller, "pendingSync", { dnsProvider: "adguard" });
+    Reflect.set(controller, "secureStore", { put: vi.fn(async () => {}) });
+    if (enabled) {
+      Reflect.set(controller, "remoteStored", { config: { flags: { sync_dns_provider: { enabled: true, rolloutPercent: 100 } } } });
+    }
+    const document = { ok: true, revision: 1, settings: {} };
+    const settings = vi.fn(async () => document);
+    const updateSettings = vi.fn(async () => document);
+    Reflect.set(controller, "api", { settings, updateSettings });
+
+    const exchange = Reflect.get(controller, "exchangeSettings") as () => Promise<void>;
+    await exchange.call(controller);
+
+    if (enabled) {
+      expect(updateSettings).toHaveBeenCalledWith("test-token", { dnsProvider: "adguard" });
+      expect(settings).not.toHaveBeenCalled();
+    } else {
+      expect(updateSettings).not.toHaveBeenCalled();
+      expect(settings).toHaveBeenCalledWith("test-token");
+      expect(Reflect.get(controller, "pendingSync")).toEqual({ dnsProvider: "adguard" });
+    }
+  });
+});
+
 describe("AppController login lifecycle", () => {
   it("does not resume login after cancellation while the challenge is pending", async () => {
     let resolveChallenge: ((challenge: AuthChallengeResponse) => void) | undefined;
@@ -387,19 +539,16 @@ describe("Smart Auto full-route controller integration", () => {
     expect(display.call(controller, { cascade: 1, direct: 2 })).toEqual({ cascade: 1, direct: 2 });
   });
 
-  it("does not begin a stale session when OFF happens during the post-probe selection write", async () => {
+  it("does not begin a stale session when OFF happens during the server selection write", async () => {
     const controller = new AppController();
     controller.cancelLogin();
     const server = { id: "a", tag: "a", name: "a", countryCode: "DE", outbound: { protocol: "vless", settings: { vnext: [{ address: "de.example", port: 443 }] } } };
     const state = Reflect.get(controller, "state") as Record<string, unknown>;
     const settings = state.settings as Record<string, unknown>;
     Object.assign(settings, { automaticServer: true, gameEnabled: false });
-    Object.assign(state, { status: "disconnected", servers: [server], serverLatencies: { a: 30 }, selectedServerId: "a", elevated: true });
+    Object.assign(state, { status: "disconnected", servers: [server], serverLatencies: { a: 30 }, selectedServerId: "a", selectedSubscriptionId: "test", elevated: true });
     Reflect.set(controller, "profile", { profileId: "test", subscriptionId: "test", subscriptionExpiresAt: null, servers: [server], directDomains: [], proxyDomains: [], directCidrs: [] });
     Reflect.set(controller, "xray", { isRunning: () => false });
-    Reflect.set(controller, "latenciesMeasuredAt", Date.now());
-    Reflect.set(controller, "refreshLiveLoad", vi.fn(async () => {}));
-    Reflect.set(controller, "refreshRouteMeasurements", vi.fn(async () => true));
     Reflect.set(controller, "stopConnection", vi.fn(async () => {}));
     const begin = vi.fn();
     Reflect.set(controller, "telemetry", { active: false, begin });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type UpdateListener = (...args: unknown[]) => void;
 
@@ -9,7 +9,9 @@ const updaterMock = vi.hoisted(() => {
     autoInstallOnAppQuit: true,
     allowPrerelease: true,
     setFeedURL: vi.fn(),
-    checkForUpdates: vi.fn(async () => null),
+    checkForUpdates: vi.fn(async (): Promise<{
+      isUpdateAvailable: boolean; updateInfo: { version: string; files: { url: string; sha512: string }[] };
+    } | null> => null),
     downloadUpdate: vi.fn(async () => ["update.zip"]),
     on: vi.fn((event: string, listener: UpdateListener) => {
       listeners.set(event, [...(listeners.get(event) ?? []), listener]);
@@ -48,6 +50,12 @@ vi.mock("electron-updater", () => ({ autoUpdater: updaterMock.autoUpdater }));
 vi.mock("../src/main/update/macUpdateInstaller", () => installerMock);
 
 import { AppUpdater } from "../src/main/update/appUpdater";
+import { useEndpointsDocument } from "../src/main/platform/serviceEndpoints";
+
+afterEach(() => {
+  useEndpointsDocument(null);
+  vi.unstubAllGlobals();
+});
 
 describe("macOS OTA updater", () => {
   beforeEach(() => {
@@ -67,6 +75,89 @@ describe("macOS OTA updater", () => {
     const updater = new AppUpdater();
     updaterMock.emit("error", new Error("Invalid response with private diagnostic details"));
     expect(updater.snapshot().message).toBe("Не удалось выполнить обновление. Повторите попытку позже.");
+  });
+
+  it("uses only the configured update mirror when the primary feed is blocked", async () => {
+    useEndpointsDocument({
+      sequence: 2, apiOrigins: ["https://account.example"], webOrigin: "https://leviknet.org",
+      configUrls: [], updateOrigins: ["https://mirror.example"],
+    });
+    const probe = vi.fn(async (url: string) => {
+      if (new URL(url).hostname === "mirror.example") return new Response("update metadata", { status: 200 });
+      return new Response("blocked", { status: 200, headers: { "Content-Type": "text/html" } });
+    });
+    vi.stubGlobal("fetch", probe);
+    const updater = new AppUpdater();
+
+    await Promise.all([updater.check(), updater.check()]);
+
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(updaterMock.autoUpdater.setFeedURL).toHaveBeenCalledExactlyOnceWith({
+      provider: "generic",
+      url: "https://mirror.example/downloads/macos/stable",
+    });
+    expect(updaterMock.autoUpdater.checkForUpdates).toHaveBeenCalledOnce();
+  });
+
+  it.each(["legacy", "withheld", "unreachable"] as const)("distinguishes managed release state %s", async (outcome) => {
+    useEndpointsDocument({
+      sequence: 2, apiOrigins: ["https://api.example"], webOrigin: "https://leviknet.org",
+      configUrls: [], desktopReleaseControl: true,
+    });
+    const installationId = "a".repeat(64);
+    const request = vi.fn(async (url: URL, init?: RequestInit) => {
+      expect(url.pathname).toBe("/api/desktop/v1/update");
+      expect(url.searchParams.get("platform")).toBe("macos");
+      expect(url.searchParams.get("version")).toBe("1.2.7");
+      expect(init?.headers).toMatchObject({ "X-Levik-Update-Id": installationId });
+      if (outcome === "unreachable") throw new Error("blocked");
+      return Response.json({ ok: true, configured: outcome === "withheld", update: null });
+    });
+    vi.stubGlobal("fetch", request);
+    const updater = new AppUpdater(() => installationId);
+
+    await updater.check();
+
+    if (outcome === "legacy") expect(updaterMock.autoUpdater.checkForUpdates).toHaveBeenCalledOnce();
+    else expect(updaterMock.autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+    if (outcome === "withheld") expect(updater.snapshot().status).toBe("upToDate");
+    if (outcome === "unreachable") expect(updater.snapshot().status).toBe("error");
+  });
+
+  it.each([false, true])("validates the managed version before offering install (mismatch: %s)", async (mismatch) => {
+    const feedPath = "/downloads/macos/stable/v1.2.8";
+    useEndpointsDocument({
+      sequence: 2, apiOrigins: ["https://api.example"], webOrigin: "https://leviknet.org",
+      configUrls: [], desktopReleaseControl: true,
+    });
+    const updateInfo = { version: "1.2.8", files: [{ url: "update", sha512: "expected" }] };
+    vi.stubGlobal("fetch", vi.fn(async (input: URL | string) => {
+      const url = new URL(input);
+      if (url.pathname === "/api/desktop/v1/update") return Response.json({
+        ok: true, configured: true, update: {
+          version: "1.2.8", minSupportedVersion: "1.2.8", forceUpdate: false, feedPath,
+          titleRu: "Обновление", changelogRu: "Исправлено подключение",
+        },
+      });
+      expect(url.pathname).toContain(feedPath);
+      return new Response(url.pathname.endsWith(".sig") ? "valid-fixture" : JSON.stringify(updateInfo));
+    }));
+    updaterMock.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+      updaterMock.emit("update-available", updateInfo);
+      return { isUpdateAvailable: true, updateInfo: mismatch ? { ...updateInfo, version: "1.2.9" } : updateInfo };
+    });
+    const updater = new AppUpdater(() => "a".repeat(64));
+    const available = vi.fn();
+    updater.on("available", available);
+
+    await updater.check();
+
+    expect(updaterMock.autoUpdater.setFeedURL).toHaveBeenCalledWith({
+      provider: "generic", url: `https://leviknet.org${feedPath}`,
+    });
+    expect(updater.snapshot().status).toBe(mismatch ? "error" : "available");
+    expect(available).toHaveBeenCalledTimes(mismatch ? 0 : 1);
+    if (!mismatch) expect(updater.snapshot()).toMatchObject({ required: true, releaseNotes: "Исправлено подключение" });
   });
 
   it("requires explicit download and prepares the app before installation", async () => {

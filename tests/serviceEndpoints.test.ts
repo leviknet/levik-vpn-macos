@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,7 @@ const valid = {
 };
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   useEndpointsDocument(null);
 });
@@ -55,6 +56,78 @@ describe("signed service endpoints", () => {
       webOrigin: "https://site.example",
       configUrls: ["https://mirror.example/levik-config-v1.json"],
     });
+  });
+
+  it("reads the opt-in release control and dedicated HTTPS mirrors from the signed document", () => {
+    const { body, signature } = signed({ ...valid, desktopReleaseControl: true,
+      updateOrigins: ["https://updates.example", "https://updates.example", "http://plain.example", "https://updates.example/file"] });
+    const document = verifyEndpointsDocument(body, signature, testKeys.publicKey);
+    expect(document).toMatchObject({ desktopReleaseControl: true, updateOrigins: ["https://updates.example"] });
+    useEndpointsDocument(document);
+    expect(serviceEndpoints()).toMatchObject({ desktopReleaseControl: true, updateOrigins: ["https://updates.example"] });
+  });
+
+  it("validates the config key and lifetime while accepting the legacy format", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2030-05-01T00:00:00Z"));
+    const extended = { ...valid, keyId: "levik-config-p256-v1", issuedAt: "2030-04-01T00:00:00Z", expiresAt: "2030-06-01T00:00:00Z" };
+    const verify = (value: Record<string, unknown>) => {
+      const { body, signature } = signed(value);
+      return verifyEndpointsDocument(body, signature, testKeys.publicKey);
+    };
+    expect(verify(valid)).toMatchObject({ sequence: 7 });
+    expect(verify(extended)).toMatchObject({ expiresAt: Date.parse(extended.expiresAt) });
+    expect(verify({ ...extended, keyId: "unknown-key" })).toBeNull();
+    expect(verify({ ...extended, expiresAt: "2030-05-01T00:00:00Z" })).toBeNull();
+    expect(verify({ ...extended, expiresAt: extended.issuedAt })).toBeNull();
+    expect(verify({ ...extended, issuedAt: "2030-04-31T00:00:00Z" })).toBeNull();
+    expect(verify({ ...extended, issuedAt: undefined })).toBeNull();
+  });
+
+  it("retires expired cached hosts without accepting an older signed rollback after restart", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2030-05-01T00:00:00Z"));
+    const current = signed({ ...valid, issuedAt: "2030-04-01T00:00:00Z", expiresAt: "2030-06-01T00:00:00Z",
+      updateOrigins: ["https://updates.example"], desktopReleaseControl: true });
+    const older = signed({ ...valid, sequence: 6 });
+    const newer = signed({ ...valid, sequence: 8 });
+    let advertised = older;
+    const fetchMock = vi.fn(async (url: string) => new Response(url.endsWith(".sig") ? advertised.signature : advertised.body));
+    const directory = await mkdtemp(join(tmpdir(), "levik-endpoints-expiry-"));
+    try {
+      const path = join(directory, "service-endpoints.json");
+      await writeFile(path, JSON.stringify({ body: current.body.toString("base64"), signature: current.signature }));
+      const store = new ServiceEndpointsStore(path, fetchMock as typeof fetch, testKeys.publicKey);
+      await store.load();
+      expect(serviceEndpoints()).toMatchObject({ sequence: 7, webOrigin: "https://site.example", desktopReleaseControl: true });
+      vi.setSystemTime(new Date("2030-06-01T00:00:00Z"));
+      expect(serviceEndpoints()).toEqual({ ...BUILT_IN_ENDPOINTS, sequence: 7 });
+      expect(websiteHosts()).not.toContain("site.example");
+
+      useEndpointsDocument(null);
+      await new ServiceEndpointsStore(path, fetchMock as typeof fetch, testKeys.publicKey).load();
+      expect(serviceEndpoints()).toEqual({ ...BUILT_IN_ENDPOINTS, sequence: 7 });
+      expect(await store.refresh()).toBe(false);
+      advertised = newer;
+      expect(await store.refresh()).toBe(true);
+      expect(serviceEndpoints()).toMatchObject({ sequence: 8, webOrigin: "https://site.example" });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("skips expired documents when discovering an updated config", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2030-05-01T00:00:00Z"));
+    const expired = signed({ ...valid, sequence: 8, issuedAt: "2030-03-01T00:00:00Z", expiresAt: "2030-04-01T00:00:00Z" });
+    const live = signed({ ...valid, sequence: 9, issuedAt: "2030-04-01T00:00:00Z", expiresAt: "2030-06-01T00:00:00Z" });
+    const fetchMock = vi.fn(async (url: string) => {
+      const selected = new URL(url).hostname === "stale.example" ? expired : live;
+      return new Response(url.endsWith(".sig") ? selected.signature : selected.body);
+    });
+    const next = await fetchEndpointsDocument(["https://stale.example/config.json", "https://fresh.example/config.json"],
+      8, fetchMock as typeof fetch, testKeys.publicKey);
+    expect(next?.document.sequence).toBe(9);
   });
 
   it.each([
