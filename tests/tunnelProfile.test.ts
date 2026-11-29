@@ -7,6 +7,8 @@ import { buildLockdownConfig, buildXrayConfig } from "../src/main/vpn/xrayConfig
 import type { AppSettings } from "../src/shared/contracts";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const settings: AppSettings = {
   routingMode: "bypassRu",
@@ -51,12 +53,25 @@ describe("macOS tunnel profile", () => {
     const chunks = rules.slice(afterGeosite, afterGeosite + 3);
     expect(chunks.every(rule => rule.outboundTag === "levik-direct")).toBe(true);
     expect(chunks.flatMap(rule => rule.ip ?? [])).toEqual(ranges);
-    const input = JSON.stringify(config);
     const assets = resolve("vendor", "xray", `darwin-${process.arch}`);
-    execFileSync(resolve("build", "native", process.arch, "levik-helper"), ["--validate-config"], { input });
-    execFileSync(resolve(assets, "xray"), ["run", "-test", "-format", "json", "-config", "stdin:"], {
-      input, env: { ...process.env, XRAY_LOCATION_ASSET: assets },
-    });
+    const directory = mkdtempSync(resolve(tmpdir(), "levik-routing-"));
+    const file = resolve(directory, "routing.json");
+    try {
+      writeFileSync(file, JSON.stringify(config));
+      const fd = openSync(file, "r");
+      try {
+        execFileSync(resolve("build", "native", process.arch, "levik-helper"), ["--validate-config"], {
+          stdio: [fd, "pipe", "pipe"], timeout: 10_000, killSignal: "SIGKILL",
+        });
+      } finally {
+        closeSync(fd);
+      }
+      execFileSync(resolve(assets, "xray"), ["run", "-test", "-config", file], {
+        env: { ...process.env, XRAY_LOCATION_ASSET: assets }, timeout: 10_000, killSignal: "SIGKILL",
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("validates all routing modes with the bundled macOS Xray binary", () => {
