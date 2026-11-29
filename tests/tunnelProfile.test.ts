@@ -1,4 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { buildRouteProbeConfig } from "../src/main/vpn/routeProbe";
+import { compiledServiceRoutes } from "../src/main/vpn/serviceRoutes";
 import { prepareTunnelProfile } from "../src/main/vpn/tunnelProfile";
 import { buildLockdownConfig, buildXrayConfig } from "../src/main/vpn/xrayConfig";
 import type { AppSettings } from "../src/shared/contracts";
@@ -328,5 +331,61 @@ describe("alternate XHTTP Mux", () => {
   ])("does not enable Mux for unrelated or incomplete JSON outbounds: %j", (outbound) => {
     const profile = prepare(JSON.stringify({ outbounds: [{ ...outbound, streamSettings: { network: "xhttp" } }] }));
     expect(buildXrayConfig(profile, profile.servers[0]!, settings)).not.toHaveProperty("outbounds.0.mux");
+  });
+});
+
+describe("remote TLS fragmentation in the compiled tunnel", () => {
+  const front = "front.example";
+  const raw = Buffer.from(JSON.stringify({
+    version: 1, profileId: "remote-sni", subscriptionId: "transport-test", issuedAt: new Date().toISOString(),
+    source: { mediaType: "text/plain", content: [
+      `vless://11111111-1111-4111-8111-111111111111@192.0.2.11:443?encryption=none&type=tcp&security=tls&sni=${front}#NodeA`,
+      "vless://11111111-1111-4111-8111-111111111111@192.0.2.12:443?encryption=none&type=tcp&security=tls&sni=other.example#NodeB",
+    ].join("\n") },
+  }));
+  const prepared = prepareTunnelProfile(raw, "transport-test");
+  const profile = { ...prepared, servers: prepared.servers.map((server, index) => ({ ...server, countryCode: index === 0 ? "DE" : "FI" })) };
+  const [matching, ordinary] = profile.servers;
+
+  function compile(selected: (typeof profile.servers)[number], options: AppSettings, hosts: readonly string[] = []) {
+    return buildXrayConfig(profile, selected, options, undefined, undefined, hosts);
+  }
+
+  it("adds the fragment dialer to a matching standby and to the real isolated selected probe outbound", () => {
+    const config = compile(ordinary!, settings, [front]);
+    const compiled = compiledServiceRoutes(config);
+    expect(compiled?.automatic?.candidates).toHaveLength(2);
+    const tag = compiled?.automatic?.candidates.find((candidate) => candidate.id === matching!.id)?.tag;
+    expect(tag).toBeTruthy();
+    expect(config.outbounds).toContainEqual(expect.objectContaining({ tag: "levik-fragment" }));
+    const probe = buildRouteProbeConfig(config, tag!, 48122, "a".repeat(48));
+    expect(probe.outbounds).toContainEqual(expect.objectContaining({ tag: "levik-fragment" }));
+    expect(probe).toHaveProperty("outbounds.0.settings.vnext.0.address", "192.0.2.11");
+    expect(probe).toHaveProperty("outbounds.0.streamSettings.tlsSettings.serverName", front);
+    expect(probe).toHaveProperty("outbounds.0.streamSettings.sockopt.dialerProxy", "levik-fragment");
+    expect(matching!.outbound).not.toHaveProperty("streamSettings.sockopt.dialerProxy");
+  });
+
+  it("preserves a manually configured fragment and does nothing with no remote policy", () => {
+    expect(compile(matching!, settings).outbounds).not.toContainEqual(expect.objectContaining({ tag: "levik-fragment" }));
+    const manual = compile(matching!, { ...settings, antiDpiEnabled: true, antiDpiLength: "20-40", antiDpiInterval: "3-7" }, [front]);
+    expect(manual.outbounds).toContainEqual(expect.objectContaining({ tag: "levik-fragment", settings: {
+      domainStrategy: "AsIs", fragment: { packets: "tlshello", length: "20-40", interval: "3-7" },
+    } }));
+  });
+
+  it.runIf(Boolean(process.env.LEVIK_TEST_XRAY))("is accepted by the configured real Xray binary", () => {
+    const config = compile(matching!, settings, [front]);
+    const helper = spawnSync(resolve("build", "native", process.arch, "levik-helper"), ["--validate-config"], {
+      input: JSON.stringify(config), encoding: "utf8", timeout: 10_000,
+    });
+    expect(helper.status, helper.error?.message ?? helper.stderr + helper.stdout).toBe(0);
+    const compiled = compiledServiceRoutes(config);
+    const tag = compiled?.automatic?.candidates.find((candidate) => candidate.id === matching!.id)?.tag ?? matching!.tag;
+    const probe = buildRouteProbeConfig(config, tag, 48122, "a".repeat(48));
+    const result = spawnSync(process.env.LEVIK_TEST_XRAY!, ["run", "-test", "-format", "json", "-config", "stdin:"], {
+      input: JSON.stringify(probe), encoding: "utf8", timeout: 10_000,
+    });
+    expect(result.status, result.error?.message ?? result.stderr + result.stdout).toBe(0);
   });
 });

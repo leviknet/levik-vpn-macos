@@ -1,6 +1,7 @@
+import { applyRemoteTlsFragment } from "../../desktop-core/main/vpn/transportPolicy";
 import { BUILTIN_XHTTP_MUX_HOST, withXhttpMux } from "../../desktop-core/main/vpn/xhttpMux";
 import { EXTERNAL_AUTO_ID } from "../../shared/externalPool";
-import { withServiceRoutes } from "./serviceRoutes";
+import { compiledServiceRoutes, withServiceRoutes } from "./serviceRoutes";
 import type { AppSettings, TunnelServer } from "../../shared/contracts";
 import type { PreparedTunnelProfile } from "./tunnelProfile";
 import { XRAY_STATS_ENDPOINT } from "./xrayStats";
@@ -45,6 +46,7 @@ export function buildXrayConfig(
   settings: AppSettings,
   russianCidrs: readonly string[] = RUSSIAN_IPS,
   xhttpMuxHosts: readonly string[] = [],
+  fragmentSniHosts: readonly string[] = [],
 ): Record<string, unknown> {
   const muxHosts = new Set([BUILTIN_XHTTP_MUX_HOST, ...xhttpMuxHosts]);
   if (server.id === EXTERNAL_AUTO_ID) throw new Error("Сначала проверьте безлимитные серверы");
@@ -84,7 +86,7 @@ export function buildXrayConfig(
     ? [`https://${dohHost ?? settings.dnsServer}/dns-query`]
     : [settings.dnsServer];
   if (settings.useDoh && settings.dnsServer === "1.1.1.1") dnsServers.push("https://1.0.0.1/dns-query");
-  return withServiceRoutes({
+  const config = withServiceRoutes({
     log: { loglevel: "warning" },
     api: { tag: "levik-api", listen: XRAY_STATS_ENDPOINT, services: ["StatsService"] },
     dns: {
@@ -122,6 +124,10 @@ export function buildXrayConfig(
     applicationFilterUnsupported: settings.splitTunnelMode !== "off" && settings.splitTunnelProcesses.length > 0,
     ...(settings.splitTunnelMode === "only" ? { onlyProcesses: settings.splitTunnelProcesses, insertionIndex: includedAppRule ? rules.indexOf(includedAppRule) : rules.length } : {}), bootstrapEndpoints: false, directTag: "levik-direct",
     prepareOutbound: (candidate) => withXhttpMux(withAntiDpi(candidate, settings), muxHosts) });
+  if (!settings.antiDpiEnabled) {
+    applyRemoteTlsFragment(config, fragmentSniHosts, [server.tag, ...(compiledServiceRoutes(config)?.probes.map(({ tag }) => tag) ?? [])]);
+  }
+  return config;
 }
 
 /**

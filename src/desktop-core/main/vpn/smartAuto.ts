@@ -37,6 +37,8 @@ export interface SmartCandidate {
   route?: RouteMeasurement;
   resourceHeadroom?: number | null;
   routeDegraded?: boolean;
+  /** Opt-in hint for a fresh automatic connection, only after eligibility checks. */
+  preferredSni?: boolean;
 }
 
 export interface RankedServer {
@@ -93,7 +95,9 @@ export function rankSmart(candidates: readonly SmartCandidate[], advice: Protoco
 export function smartScore(candidate: SmartCandidate, advice: ProtocolAdvice | null, now = Date.now()): number {
   if (measuredRouteUsable(candidate.route, now)) return candidate.route.medianMs! + candidate.route.jitterMs! + candidate.route.failureRate * 1000;
   const latency = Math.max(1, candidate.latencyMs ?? UNKNOWN_LATENCY_MS);
-  return latency * loadFactor(candidate.load) * HISTORY_FACTOR[candidate.verdict] * operatorFactor(candidate, advice) * qualityFactor(candidate.quality);
+  const sniFactor = candidate.preferredSni && !candidate.full && !candidate.routeDegraded
+    && candidate.latencyMs !== null && candidate.verdict !== "blocked" ? 0.9 : 1;
+  return latency * loadFactor(candidate.load) * HISTORY_FACTOR[candidate.verdict] * operatorFactor(candidate, advice) * qualityFactor(candidate.quality) * sniFactor;
 }
 
 /**

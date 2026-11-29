@@ -67,7 +67,7 @@ export function measuredRouteUsable(value: RouteMeasurement | undefined, now: nu
 }
 
 /** Compare only like-for-like end-to-end observations, never endpoint RTT against HTTPS RTT. */
-export function rankMeasuredRoutes<T extends { id: string; resourceHeadroom?: number | null; routeDegraded?: boolean }>(
+export function rankMeasuredRoutes<T extends { id: string; resourceHeadroom?: number | null; routeDegraded?: boolean; preferredSni?: boolean }>(
   candidates: readonly T[], measurements: Readonly<Record<string, RouteMeasurement>>, now: number,
 ): T[] {
   const measured = candidates.filter((candidate) => measuredRouteUsable(measurements[candidate.id], now));
@@ -91,6 +91,7 @@ export function rankMeasuredRoutes<T extends { id: string; resourceHeadroom?: nu
         || Number(left.routeDegraded ?? false) - Number(right.routeDegraded ?? false)
         || Number(left.resourceHeadroom == null) - Number(right.resourceHeadroom == null)
         || (right.resourceHeadroom ?? 0) - (left.resourceHeadroom ?? 0)
+        || Number(right.preferredSni ?? false) - Number(left.preferredSni ?? false)
         || leftLatency - rightLatency
         || left.id.localeCompare(right.id);
     });

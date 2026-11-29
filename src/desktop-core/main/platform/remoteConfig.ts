@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import type { AppAnnouncement } from "../../shared/contracts";
 import { parseMaintenance, type MaintenanceWindow } from "./maintenance";
 import { serviceEndpoints } from "./serviceEndpoints";
+import { parseTransportSniHosts } from "../vpn/transportPolicy";
 
 /**
  * Anonymous app configuration from the website, docs/app-platform.md:
@@ -41,6 +42,8 @@ export interface RemoteConfig {
   protocols: ProtocolAdvice | null;
   disabledProtocols?: DisabledProtocolPolicy;
   xhttpMuxHosts?: string[];
+  fragmentSniHosts?: string[];
+  preferredSniHosts?: string[];
   /** Planned work on servers, by node id. */
   maintenance: MaintenanceWindow[];
   /** How busy each node is, 0..1, by node id; docs/app-platform.md "Node load". */
@@ -98,9 +101,12 @@ export function parseRemoteConfig(value: unknown): RemoteConfig | null {
     ? value.announcements.slice(0, 20).flatMap((item) => parseAnnouncement(item) ?? [])
     : [];
   const disabled = isRecord(value.disabled_protocols) ? value.disabled_protocols : null;
-  const muxHosts = isRecord(value.transport) ? value.transport.xhttpMuxHosts : null;
+  const transport = isRecord(value.transport) ? value.transport : null;
+  const muxHosts = transport?.xhttpMuxHosts;
   const xhttpMuxHosts = Array.isArray(muxHosts) ? [...new Set(muxHosts.slice(0, 64)
     .flatMap((host: unknown) => typeof host === "string" && TRANSPORT_HOST.test(host.toLowerCase()) ? [host.toLowerCase()] : []))].slice(0, 32) : [];
+  const fragmentSniHosts = parseTransportSniHosts(transport?.fragmentSniHosts);
+  const preferredSniHosts = parseTransportSniHosts(transport?.preferredSniHosts);
   const protocolList = (items: unknown): string[] => Array.isArray(items)
     ? [...new Set(items.filter((item): item is string => typeof item === "string" && DISABLABLE_PROTOCOLS.has(item)))]
     : [];
@@ -109,6 +115,8 @@ export function parseRemoteConfig(value: unknown): RemoteConfig | null {
     announcements,
     ...(disabled ? { disabledProtocols: { global: protocolList(disabled.global), operator: protocolList(disabled.operator) } } : {}),
     ...(xhttpMuxHosts.length ? { xhttpMuxHosts } : {}),
+    ...(fragmentSniHosts.length ? { fragmentSniHosts } : {}),
+    ...(preferredSniHosts.length ? { preferredSniHosts } : {}),
     protocols: parseAdvice(value.protocols),
     maintenance: parseMaintenance(value.maintenance),
     nodeLoad: parseNodeLoad(value.nodeLoad),
@@ -119,6 +127,15 @@ export function parseRemoteConfig(value: unknown): RemoteConfig | null {
 export function currentXhttpMuxHosts(stored: StoredRemoteConfig | null, now = Date.now()): readonly string[] {
   if (!stored || now < stored.fetchedAt || now - stored.fetchedAt >= TRANSPORT_HINTS_TTL_MS) return [];
   return stored.config.xhttpMuxHosts ?? [];
+}
+
+/** SNI policy expires like the other transport hints and never uses a future cache entry. */
+export function currentSniTransportHints(stored: StoredRemoteConfig | null, now = Date.now()): {
+  fragmentSniHosts: readonly string[]; preferredSniHosts: readonly string[];
+} {
+  const fresh = stored && Number.isFinite(stored.fetchedAt) && now >= stored.fetchedAt
+    && now - stored.fetchedAt < TRANSPORT_HINTS_TTL_MS ? stored.config : null;
+  return { fragmentSniHosts: fresh?.fragmentSniHosts ?? [], preferredSniHosts: fresh?.preferredSniHosts ?? [] };
 }
 
 export function currentDisabledProtocols(

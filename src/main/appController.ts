@@ -99,6 +99,7 @@ import {
   flagEnabled,
   currentAdvice,
   currentDisabledProtocols,
+  currentSniTransportHints,
   currentXhttpMuxHosts,
   type OperatorProtocolRestrictions,
   mergeFetched,
@@ -106,6 +107,7 @@ import {
   RemoteConfigStore,
   visibleAnnouncements,
 } from "./platform/remoteConfig";
+import { transportSniMatches, usesRemoteTlsFragment } from "../desktop-core/main/vpn/transportPolicy";
 import type { StoredRemoteConfig } from "./platform/remoteConfig";
 import {
   currentQuality,
@@ -336,6 +338,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   private remoteStored: StoredRemoteConfig | null = null;
   private operatorProtocolRestrictions: OperatorProtocolRestrictions | null = null;
   private readonly tunnelProtocols = new WeakMap<Record<string, unknown>, ReadonlySet<string>>();
+  private readonly tunnelFragmentHosts = new WeakMap<Record<string, unknown>, readonly string[]>();
   private protocolSwitching = false;
   private pauseTimer: ReturnType<typeof setTimeout> | null = null;
   private pauseDisconnect: Promise<void> | null = null;
@@ -816,7 +819,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       return;
     }
     await Promise.all([this.refreshLiveLoad(), this.pingServers()]);
-    const best = this.bestServer(this.state.servers);
+    const best = this.bestServer(this.state.servers, !this.xray.isRunning());
     if (best && best.id !== this.state.selectedServerId) await this.selectServer(best.id);
   }
 
@@ -905,7 +908,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     const selected = this.selectedServer();
     if (newAutomaticSession || this.state.settings.automaticServer && selected && this.isProtocolDisabled(selected)) {
       if (newAutomaticSession && !cached && !await this.refreshRouteMeasurements()) return;
-      await this.followBestServer(this.state.servers);
+      await this.followBestServer(this.state.servers, newAutomaticSession);
     }
     if (intent !== this.connectionIntent) return;
     let server = this.selectedServer();
@@ -1757,7 +1760,11 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     const protocols = new Set<string>([protocolOf(server)]);
     if ([...protocols].some((protocol) => disabled.has(protocol))) throw new Error(PROTOCOL_RESTRICTED_MESSAGE);
     const servers = profile.servers.filter((candidate) => !disabled.has(protocolOf(candidate)));
-    const config = buildXrayConfig({ ...profile, servers }, server, settings, this.routingAssets.russianCidrs(), currentXhttpMuxHosts(this.remoteStored));
+    const now = Date.now();
+    const { fragmentSniHosts } = currentSniTransportHints(this.remoteStored, now);
+    const config = buildXrayConfig({ ...profile, servers }, server, settings, this.routingAssets.russianCidrs(),
+      currentXhttpMuxHosts(this.remoteStored, now), fragmentSniHosts);
+    this.tunnelFragmentHosts.set(config, fragmentSniHosts);
     const candidates = compiledServiceRoutes(config)?.automatic?.candidates ?? [];
     const byId = new Map(servers.map((candidate) => [candidate.id, candidate]));
     const installed = new Map<string, string>();
@@ -3028,10 +3035,10 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     if (!this.xray.isRunning()) await this.connect("user");
   }
 
-  private bestServer(servers: TunnelServer[]): TunnelServer | null {
+  private bestServer(servers: TunnelServer[], preferSni = false): TunnelServer | null {
     const eligible = this.automaticCandidates(servers);
     // Smart Auto: free, fast servers of protocols that carry traffic on this network.
-    const best = this.rankServers(eligible)[0];
+    const best = this.rankServers(eligible, preferSni)[0];
     return eligible.find((item) => item.id === best?.id) ?? null;
   }
 
@@ -3051,16 +3058,21 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   /** Best first, docs/app-platform.md "Smart Auto". */
-  private rankServers(servers: readonly TunnelServer[]): RankedServer[] {
+  private rankServers(servers: readonly TunnelServer[], preferSni = false): RankedServer[] {
     const now = Date.now();
     const view = this.loadView(now);
     const history = this.protocolHistory.current();
     const network = this.protocolHistory.networkKey();
     const relays = this.serverRelayHosts();
     const disabled = this.disabledProtocols();
-    const candidates = servers.filter((server) => !disabled.has(protocolOf(server)))
-      .map((server) => this.smartCandidate(server, view, now, history, network, relays));
-    return rankSmart(candidates, currentAdvice(this.remoteStored, now), spreadSeed(this.protocolHistory.localSalt(), now));
+    const preferred = preferSni ? currentSniTransportHints(this.remoteStored, now).preferredSniHosts : [];
+    const candidates = servers.filter((server) => !disabled.has(protocolOf(server))).map((server) => {
+      const candidate = this.smartCandidate(server, view, now, history, network, relays);
+      if (!candidate.full && !candidate.routeDegraded && candidate.verdict !== "blocked" && !server.tuic && !server.trustTunnel
+        && transportSniMatches(server.outbound, preferred)) candidate.preferredSni = true;
+      return candidate;
+    });
+    return rankSmart(candidates, currentAdvice(this.remoteStored, now), spreadSeed(this.protocolHistory.localSalt(), now), now);
   }
 
   private cancelRouteProbes(): void {
@@ -3073,9 +3085,11 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     this.routeMeasurements = {}; this.routeMeasurementKeys = {}; this.routeMeasurementNetwork = null;
   }
 
-  private routeProbeSource(server: TunnelServer): Record<string, unknown> {
+  private routeProbeSource(server: TunnelServer): { config: Record<string, unknown>; tag: string } {
     const profile = { ...this.serviceProfileFor(server) }; delete profile.serviceRoutes;
-    return this.buildAllowedTunnelConfig(profile, server, { ...this.state.settings, automaticServer: false });
+    const config = this.buildAllowedTunnelConfig(profile, server, { ...this.state.settings, automaticServer: false });
+    const tag = compiledServiceRoutes(config)?.automatic?.candidates.find((item) => item.id === server.id)?.tag ?? server.tag;
+    return { config, tag };
   }
 
   private smartAutoLiveChanged(update: LiveAutoUpdate): void {
@@ -3083,10 +3097,11 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     const server = this.state.servers.find((candidate) => candidate.id === update.currentId);
     if (!server) return;
     this.routeMeasurementNetwork = this.protocolHistory.networkKey();
+    const installedFragmentHosts = this.lastConfig ? this.tunnelFragmentHosts.get(this.lastConfig) ?? [] : [];
     for (const [id, measurement] of Object.entries(update.measurements)) {
       const candidate = this.state.servers.find((item) => item.id === id);
       if (!candidate) continue;
-      this.routeMeasurements[id] = measurement; this.routeMeasurementKeys[id] = this.routeMeasurementKey(candidate);
+      this.routeMeasurements[id] = measurement; this.routeMeasurementKeys[id] = this.routeMeasurementKey(candidate, installedFragmentHosts);
     }
     rememberAutomaticMain(this.lastConfig, server.id, this.state.settings.automaticServer);
     const changed = update.switched && this.state.selectedServerId !== server.id;
@@ -3106,12 +3121,13 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     ] : [], now);
   }
 
-  private routeMeasurementKey(server: TunnelServer): string {
+  private routeMeasurementKey(server: TunnelServer, fragmentHosts = currentSniTransportHints(this.remoteStored).fragmentSniHosts): string {
     const resource = this.routeResource(server, Date.now());
     const settings = this.state.settings;
     return createHash("sha256").update(JSON.stringify([resource?.id ?? null, this.profile?.profileId, this.profile?.subscriptionId,
       protocolOf(server), server.outbound, settings.antiDpiEnabled, settings.antiDpiPackets, settings.antiDpiLength,
       settings.antiDpiInterval, settings.useDoh, settings.dnsServer,
+      !server.tuic && !server.trustTunnel && usesRemoteTlsFragment(server.outbound, fragmentHosts, settings.antiDpiEnabled),
     ])).digest("hex");
   }
 
@@ -3150,8 +3166,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       const endpoint = serverSyncEndpoint(server)!;
       keys[server.id] = this.routeMeasurementKey(server);
       try {
-        candidates.push({ id: server.id, routeKey: keys[server.id]!, tag: server.tag,
-          config: this.routeProbeSource(server),
+        candidates.push({ id: server.id, routeKey: keys[server.id]!, ...this.routeProbeSource(server),
           resolveEndpointsLocally: true,
           path: resource?.path ?? [nodeIdForHost(endpoint.host)!],
           ...(resource?.path.at(-1) ? { exitId: resource.path.at(-1)! } : {}),
@@ -3218,9 +3233,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   /** Smart Auto's choice while no tunnel runs: the selection follows the best server. */
-  private async followBestServer(servers: TunnelServer[]): Promise<void> {
+  private async followBestServer(servers: TunnelServer[], preferSni = false): Promise<void> {
     if (!this.state.settings.automaticServer || this.xray.isRunning()) return;
-    const best = this.bestServer(servers);
+    const best = this.bestServer(servers, preferSni);
     if (!best || best.id === this.state.selectedServerId) return;
     this.state.selectedServerId = best.id;
     await this.secureStore.put("selected_server", Buffer.from(best.id));
