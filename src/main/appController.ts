@@ -180,7 +180,8 @@ const FULL_NODE_RECHECK_MS = 2 * 60_000;
 /** Smart Auto waits for the routes to settle before its download. */
 const TRAFFIC_CHECK_DELAY_MS = 1_500;
 /** A new automatic session measures again when the last direct pings are older than this. */
-const PROTOCOL_RESTRICTED_MESSAGE = "Этот протокол временно недоступен в текущей сети. Выберите другой сервер.";
+const PROTOCOL_RESTRICTED_RU = "Этот протокол временно недоступен в текущей сети. Выберите другой сервер.";
+const PROTOCOL_RESTRICTED_EN = "This protocol is temporarily unavailable on the current network. Choose another server.";
 const LATENCY_FRESH_MS = 2 * 60_000;
 /** An automatic connection that does not start tries at most this many servers in all. */
 const MAX_AUTOMATIC_CONNECT_SERVERS = 3;
@@ -1763,7 +1764,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         this.refreshRemoteIfWatched();
         break;
       case "service_routes":
-        void this.applyServiceRoutes().catch(() => this.patch({ serviceRouteNotice: "Новые маршруты сохранены, но пока не применены." }));
+        void this.applyServiceRoutes().catch(() => this.patch({ serviceRouteNotice: this.uiText("Новые маршруты сохранены, но пока не применены.", "New routes were saved, but have not been applied yet.") }));
         break;
       case "rules":
         void this.applyAccountRules();
@@ -1806,14 +1807,18 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     return this.disabledProtocols().has(protocolOf(server));
   }
 
+  private protocolRestrictedMessage(): string {
+    return this.uiText(PROTOCOL_RESTRICTED_RU, PROTOCOL_RESTRICTED_EN);
+  }
+
   private assertProtocolAllowed(server: TunnelServer): void {
-    if (this.isProtocolDisabled(server)) throw new Error(PROTOCOL_RESTRICTED_MESSAGE);
+    if (this.isProtocolDisabled(server)) throw new Error(this.protocolRestrictedMessage());
   }
 
   private buildAllowedTunnelConfig(profile: PreparedTunnelProfile, server: TunnelServer, settings = this.state.settings): Record<string, unknown> {
     const disabled = this.disabledProtocols();
     const protocols = new Set<string>([protocolOf(server)]);
-    if ([...protocols].some((protocol) => disabled.has(protocol))) throw new Error(PROTOCOL_RESTRICTED_MESSAGE);
+    if ([...protocols].some((protocol) => disabled.has(protocol))) throw new Error(this.protocolRestrictedMessage());
     const servers = profile.servers.filter((candidate) => !disabled.has(protocolOf(candidate)));
     const now = Date.now();
     const { fragmentSniHosts } = currentSniTransportHints(this.remoteStored, now);
@@ -1838,7 +1843,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   private assertTunnelProtocols(config: Record<string, unknown>): void {
     const disabled = this.disabledProtocols();
     const protocols = this.tunnelProtocols.get(config);
-    if (protocols && [...protocols].some((protocol) => disabled.has(protocol))) throw new Error(PROTOCOL_RESTRICTED_MESSAGE);
+    if (protocols && [...protocols].some((protocol) => disabled.has(protocol))) throw new Error(this.protocolRestrictedMessage());
   }
 
   private async enforceProtocolRestrictions(): Promise<boolean> {
@@ -1862,7 +1867,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         if (this.connectionIntent !== intent) return true;
         this.lastConfig = null;
         void this.telemetry.finish("error", "protocol_disabled");
-        this.patch({ status: "error", statusDetail: PROTOCOL_RESTRICTED_MESSAGE, sessionStartedAt: null, busy: false });
+        this.patch({ status: "error", statusDetail: this.protocolRestrictedMessage(), sessionStartedAt: null, busy: false });
       }
     } catch (error) {
       this.addLog(`Отключение протокола: ${messageOf(error)}`);
@@ -1914,7 +1919,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         this.xray.serviceRoutes?.setPolicySuspended(true);
         if (previous) this.serviceRouteStatusChanged({ revision: previous.revision, fingerprint: previous.fingerprint,
           state: "suspended", routes: [], detail: "excluded_mode" });
-        this.patch({ serviceRouteNotice: "В текущем способе подключения сервисные маршруты не применяются." });
+        this.patch({ serviceRouteNotice: this.uiText("В текущем способе подключения сервисные маршруты не применяются.", "Service routes are not applied with the current connection mode.") });
         return false;
       }
       const policy = parseServiceRoutePolicy(response.profile);
@@ -1936,8 +1941,8 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     } catch {
       if (!isCurrent()) return false;
       this.patch({ serviceRouteNotice: previous
-        ? "Новые настройки недоступны. Сохраняются последние рабочие маршруты."
-        : "Сервисные маршруты ожидают загрузки; применение ещё не подтверждено." });
+        ? this.uiText("Новые настройки недоступны. Сохраняются последние рабочие маршруты.", "New settings are unavailable. Keeping the last working routes.")
+        : this.uiText("Сервисные маршруты ожидают загрузки; применение ещё не подтверждено.", "Service routes are waiting to load; activation is not confirmed yet.") });
       return false;
     }
   }
@@ -1952,10 +1957,10 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     const details = status.routes.map((route) => {
       const rule = policy?.rules.find((item) => item.id === route.id);
       const exit = policy?.exits.find((item) => item.exitId === route.exitId);
-      return { label: rule?.label ?? "Сервисное правило", state: route.state,
-        exitName: route.state === "blocked" || route.state === "unavailable" ? "Маршрут приостановлен"
+      return { label: rule?.label ?? this.uiText("Сервисное правило", "Service rule"), state: route.state,
+        exitName: route.state === "blocked" || route.state === "unavailable" ? this.uiText("Маршрут приостановлен", "Route paused")
           : exit ? `${exit.name} · ${exit.countryCode}` : rule?.route.kind === "direct" || route.state === "fallback"
-            ? "Напрямую" : "По общему режиму" };
+            ? this.uiText("Напрямую", "Direct") : this.uiText("По общему режиму", "Default mode") };
     });
     this.patch({ serviceRoutes: status, serviceRouteDetails: details,
       ...(this.state.status === "connected" && this.xray.serviceRoutes?.active ? { statusDetail: this.serviceConnectionDetail(this.selectedServer()) } : {}) });
@@ -1970,7 +1975,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       try { await this.api.reportServiceRoutes(token, status); }
       catch { if (this.accessToken === token && this.lastServiceRouteReport === serialized) this.lastServiceRouteReport = null; }
     })().catch(() => {
-      if (this.profile === profile && this.accessToken === token) this.patch({ serviceRouteNotice: "Маршруты работают, но сохранить подтверждение пока не удалось." });
+      if (this.profile === profile && this.accessToken === token) this.patch({ serviceRouteNotice: this.uiText("Маршруты работают, но сохранить подтверждение пока не удалось.", "Routes are active, but confirmation could not be saved yet.") });
     });
   }
 
@@ -2003,7 +2008,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     const compiled = compiledServiceRoutes(candidate);
     if (compiled && ["unsupported", "error", "suspended"].includes(compiled.status.state)) {
       this.serviceRouteStatusChanged(compiled.status); this.serviceRouteState.discard(profile.subscriptionId);
-      this.patch({ serviceRouteNotice: "Новые правила сохранены, но этот способ подключения пока не может их применить." });
+      this.patch({ serviceRouteNotice: this.uiText("Новые правила сохранены, но этот способ подключения пока не может их применить.", "New rules were saved, but this connection mode cannot apply them yet.") });
       return;
     }
     try { await validateServiceRouteConfig(this.xray.executablePath(), candidate); }
@@ -2011,7 +2016,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       this.serviceRouteStatusChanged({ revision: policy.revision, fingerprint: policy.fingerprint,
         state: "error", routes: [], detail: "config_invalid" });
       this.serviceRouteState.discard(profile.subscriptionId);
-      this.patch({ serviceRouteNotice: "Новые правила не прошли проверку; сохранены предыдущие рабочие маршруты." });
+      this.patch({ serviceRouteNotice: this.uiText("Новые правила не прошли проверку; сохранены предыдущие рабочие маршруты.", "New rules failed validation; keeping the previous working routes.") });
       return;
     }
     if (!isCurrent() || !this.xray.isRunning()) return;
@@ -2033,7 +2038,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         this.serviceRoutesRollback = true;
         try { await this.connect(); } finally { this.serviceRoutesRollback = false; }
       }
-      this.patch({ serviceRouteNotice: "Новая конфигурация не запустилась; восстановлены предыдущие маршруты." });
+      this.patch({ serviceRouteNotice: this.uiText("Новая конфигурация не запустилась; восстановлены предыдущие маршруты.", "The new configuration failed to start; restored the previous routes.") });
       throw error;
     }
   }

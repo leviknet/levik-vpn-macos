@@ -233,7 +233,7 @@ function renderContent(preserveScroll: boolean): void {
         </nav>
         <div class="sidebar-status">
           <div class="status-line"><span class="status-dot ${escapeHtml(state.status)}"></span><span>${statusTitle(state.status)}</span></div>
-          <div class="status-subtitle">${escapeHtml(state.statusDetail ?? copy.home.ready)}</div>
+          <div class="status-subtitle">${escapeHtml(state.hotSwitch?.phase === "uncertain" ? hotCopy.routeIndeterminate : state.statusDetail ?? copy.home.ready)}</div>
         </div>
       </aside>
       <main class="content"><div class="content-inner">${activeTab === "home" ? renderUpdateNews() + renderUpdateNotice() : ""}${renderAnnouncements()}${renderTelemetryNotice()}${renderPage()}</div></main>
@@ -355,7 +355,7 @@ function renderHome(): string {
   const transitional = ["connecting", "disconnecting", "reconnecting"].includes(state.status);
   const cancellableProbe = state.smartAutoProbing === true;
   const disconnectAction = connected || cancellableProbe || (state.status === "error" && state.settings.killSwitch);
-  const server = selectedServer();
+  const server = state.hotSwitch?.phase === "uncertain" ? null : selectedServer();
   return `
     <header class="page-header"><div><h1>${copy.shell.home}</h1><div class="subtitle">${home.subtitle}</div></div></header>
     <div class="home-grid">
@@ -366,13 +366,15 @@ function renderHome(): string {
         <label class="home-server-picker">
           <span class="home-server-flag" aria-hidden="true">${countryFlagSvg(server?.countryCode ?? null)}</span>
           <select id="home-server-select" aria-label="${home.quickServer}" ${state.servers.length && !state.busy ? "" : "disabled"}>
-            ${state.servers.length ? `<option value="auto" ${state.settings.automaticServer ? "selected" : ""}>${escapeHtml(state.settings.automaticServer && automaticServerName() ? `${home.automatic} · ${automaticServerName()}` : home.auto)}</option>${state.servers.some((server) => server.id === EXTERNAL_AUTO_ID) ? `<option value="${EXTERNAL_AUTO_ID}" ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}>${home.unlimitedAuto}</option>` : ""}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID), copy.servers.numbered).map(serverOptions).join("")}` : `<option>${home.noServer}</option>`}
+            ${state.hotSwitch?.phase === "uncertain" ? `<option value="" selected disabled>${hotCopy.routeNotConfirmed}</option>` : ""}
+            ${state.servers.length ? `<option value="auto" ${state.settings.automaticServer && state.hotSwitch?.phase !== "uncertain" ? "selected" : ""}>${escapeHtml(state.settings.automaticServer && automaticServerName() ? `${home.automatic} · ${automaticServerName()}` : home.auto)}</option>${state.servers.some((server) => server.id === EXTERNAL_AUTO_ID) ? `<option value="${EXTERNAL_AUTO_ID}" ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}>${home.unlimitedAuto}</option>` : ""}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID), copy.servers.numbered).map(serverOptions).join("")}` : `<option>${home.noServer}</option>`}
           </select>
         </label>
-        <div class="connection-detail">${escapeHtml(state.statusDetail ?? home.connectHint)}</div>
+        <div class="connection-detail">${escapeHtml(state.hotSwitch?.phase === "uncertain" ? hotCopy.routeIndeterminateDetail : state.statusDetail ?? home.connectHint)}</div>
         ${state.pauseUntil ? `<p class="connection-detail">${home.paused} ${escapeHtml(new Intl.DateTimeFormat(desktopLocale, { hour: "2-digit", minute: "2-digit" }).format(state.pauseUntil))}</p>` : ""}
         ${state.status === "error" ? `<button class="button compact" id="home-diagnosis-button">${home.diagnose}</button>` : ""}
         ${externalPoolProgress()}
+        ${renderHotSwitchNotice(state, desktopLocale, escapeHtml)}
       </section>
       <div class="side-stack">
         <section class="compact-card card"><h2 class="card-title">${home.session}</h2><div class="card-caption">${home.localCounters}</div><div class="metric-grid"><div class="metric"><div class="metric-label">${home.duration}</div><div class="metric-value" data-session-duration>${formatDuration(sessionSeconds())}</div></div><div class="metric"><div class="metric-label">${home.mode}</div><div class="metric-value">${routingTitle(state.settings.routingMode)}</div></div></div></section>
@@ -421,7 +423,7 @@ function manualServerId(): string | null {
 
 /** «Германия · Франкфурт» for the server Smart Auto is on now. */
 function automaticServerName(): string | null {
-  if (!state?.selectedServerId) return null;
+  if (!state?.selectedServerId || state.hotSwitch?.phase === "uncertain") return null;
   for (const country of groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID), copy.servers.numbered)) {
     const node = country.nodes.find((item) => item.variants.some((variant) => variant.id === state?.selectedServerId));
     if (node) return country.nodes.length > 1 ? `${countryTitle(country)} · ${node.label}` : countryTitle(country);
@@ -465,7 +467,8 @@ function countryCard(country: CountryGroup): string {
   const latency = selectedNode
     ? latencyLabel(state?.serverLatencies[activeVariant(selectedNode, selectedId).id])
     : latencies.length ? copy.servers.minimumLatency(Math.min(...latencies)) : copy.servers.unmeasured;
-  const summary = [copy.servers.count(country.nodes.length), selectedNode?.label, latency].filter(Boolean).join(" · ");
+  const hint = countrySwitchLabel(state, country.nodes.flatMap((node) => node.variants.map((server) => server.id)), desktopLocale);
+  const summary = [copy.servers.count(country.nodes.length), selectedNode?.label, latency, hint].filter(Boolean).join(" · ");
   const filter = [title, code, ...country.nodes.flatMap((node) => [node.label, ...node.variants.map((variant) => `${variant.name} ${serverProtocolShortLabel(variant)}`)])]
     .join(" ").toLocaleLowerCase(desktopLocale);
   const listId = `country-servers-${code}`;
@@ -1142,7 +1145,7 @@ function bindPageEvents(): void {
   listen(document.getElementById("home-server-select"), "change", (event) => {
     const serverId = (event.target as HTMLSelectElement).value;
     if (serverId === "auto") {
-      if (!state?.settings.automaticServer) void run(() => window.levik.selectAutomatic());
+      if (!state?.settings.automaticServer || state.hotSwitch?.phase === "uncertain") void run(() => window.levik.selectAutomatic());
     } else if (serverId && serverId !== manualServerId()) {
       void run(() => window.levik.selectServer(serverId));
     }
@@ -1523,7 +1526,7 @@ function updateLiveData(): void {
   if (logView) {
     const previousHeight = logView.scrollHeight;
     const previousTop = logView.scrollTop;
-    logView.textContent = state.logs.join("\n") || "Событий пока нет";
+    logView.textContent = state.logs.join("\n") || copy.stats.empty;
     logView.scrollTop = previousTop <= 4 ? 0 : previousTop + logView.scrollHeight - previousHeight;
   }
 }
