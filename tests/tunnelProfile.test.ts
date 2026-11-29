@@ -35,6 +35,30 @@ const settings: AppSettings = {
 };
 
 describe("macOS tunnel profile", () => {
+  it("preserves a full routing asset in direct rules accepted by the macOS helper and Xray", () => {
+    const profile = prepareTunnelProfile(Buffer.from(JSON.stringify({
+      version: 1, profileId: "large-routing", subscriptionId: "one",
+      source: { mediaType: "text/plain", content: "vless://11111111-1111-4111-8111-111111111111@192.0.2.1:443?security=tls#Test" },
+    })), "one");
+    const ranges = [
+      ...Array.from({ length: 16_000 }, (_, i) => `10.${i >>> 8}.${i & 255}.0/24`),
+      ...Array.from({ length: 6_000 }, (_, i) => `2001:db8:${i.toString(16)}::/48`),
+    ];
+    const config = buildXrayConfig(profile, profile.servers[0]!, settings, ranges);
+    const { rules } = config.routing as { rules: Array<{ outboundTag?: string; ip?: string[]; domain?: string[] }> };
+    const afterGeosite = rules.findIndex(rule => rule.domain?.includes("geosite:category-ru")) + 1;
+    expect(afterGeosite).toBeGreaterThan(0);
+    const chunks = rules.slice(afterGeosite, afterGeosite + 3);
+    expect(chunks.every(rule => rule.outboundTag === "levik-direct")).toBe(true);
+    expect(chunks.flatMap(rule => rule.ip ?? [])).toEqual(ranges);
+    const input = JSON.stringify(config);
+    const assets = resolve("vendor", "xray", `darwin-${process.arch}`);
+    execFileSync(resolve("build", "native", process.arch, "levik-helper"), ["--validate-config"], { input });
+    execFileSync(resolve(assets, "xray"), ["run", "-test", "-format", "json", "-config", "stdin:"], {
+      input, env: { ...process.env, XRAY_LOCATION_ASSET: assets },
+    });
+  });
+
   it("validates all routing modes with the bundled macOS Xray binary", () => {
     const profile = prepareTunnelProfile(Buffer.from(JSON.stringify({
       version: 1, profileId: "core-validation", subscriptionId: "subscription-1",

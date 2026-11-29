@@ -19,6 +19,8 @@ const FULL_TUN_ROUTES = ["0.0.0.0/0", "::/0"];
 
 const RUSSIAN_GEOSITES = ["geosite:category-ru"];
 const RUSSIAN_IPS = ["geoip:ru"];
+// The macOS helper accepts at most 10,000 entries in each JSON array.
+const MAX_IPS_PER_RULE = 10_000;
 const BLOCKED_DOMAINS = [
   "domain:instagram.com", "domain:cdninstagram.com", "domain:facebook.com", "domain:fbcdn.net",
   "domain:x.com", "domain:twitter.com", "domain:twimg.com", "domain:openai.com", "domain:chatgpt.com",
@@ -72,11 +74,13 @@ export function buildXrayConfig(
     ...(proxyDomains.length ? [{ type: "field", domain: unique(proxyDomains), outboundTag: server.tag }] : []),
     ...(profile.directCidrs.length ? [{ type: "field", ip: profile.directCidrs, outboundTag: "levik-direct" }] : []),
     ...(directDomains.length ? [{ type: "field", domain: unique(directDomains), outboundTag: "levik-direct" }] : []),
-    ...(settings.routingMode === "bypassRu" ? [
-      { type: "field", domain: RUSSIAN_GEOSITES, outboundTag: "levik-direct" },
-      { type: "field", ip: russianCidrs, outboundTag: "levik-direct" },
-    ] : []),
   ];
+  if (settings.routingMode === "bypassRu") {
+    rules.push({ type: "field", domain: RUSSIAN_GEOSITES, outboundTag: "levik-direct" });
+    for (let start = 0; start < russianCidrs.length; start += MAX_IPS_PER_RULE) {
+      rules.push({ type: "field", ip: russianCidrs.slice(start, start + MAX_IPS_PER_RULE), outboundTag: "levik-direct" });
+    }
+  }
   if (settings.routingMode === "blockedOnly" || settings.splitTunnelMode === "only") {
     rules.push({ type: "field", network: "tcp,udp", outboundTag: "levik-direct" });
   }
