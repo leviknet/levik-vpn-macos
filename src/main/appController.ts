@@ -7,6 +7,8 @@ import { app, net } from "electron";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { platform, release } from "node:os";
+import type { DesktopLocale } from "../desktop-core/shared/locale";
+import { nativeMessages } from "./nativeLocale";
 import type {
   AccountSummary,
   AppAnnouncement,
@@ -145,7 +147,6 @@ import { captivePortal, checkServices, diagnosisSummary, diagnosisVerdict, parse
 import {
   allowedFromFamily,
   createReplyKey,
-  FAMILY_HELP_TEXT,
   openReply,
   parseDeliveredCommands,
   parseIssuedCommands,
@@ -422,8 +423,11 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     homeRoad: null,
   };
 
-  constructor() {
+  private readonly noticeCopy: ReturnType<typeof nativeMessages>["notices"];
+
+  constructor(private readonly locale: DesktopLocale = "ru") {
     super();
+    this.noticeCopy = nativeMessages(locale).notices;
     this.xray.serviceRoutes.configureSmartAuto({
       controls: () => {
         const disabled = this.disabledProtocols();
@@ -481,6 +485,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       secrets: this.secureStore,
       statePath: join(app.getPath("userData"), "levikdrop", "state.json"),
       platform: "macos",
+      locale: this.locale,
       defaultFolder: app.getPath("downloads"),
       markDownloaded,
       errorCode: (error) => error instanceof MobileApiError ? error.code ?? (error.status ? `http_${error.status}` : null) : null,
@@ -560,8 +565,8 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     if (this.announcedUpdateVersion === version) return;
     this.announcedUpdateVersion = version;
     this.emit("notify", {
-      title: `Доступна новая версия Levik VPN ${version}`,
-      body: "Откройте приложение, чтобы скачать и установить обновление.",
+      title: this.noticeCopy.update(version),
+      body: this.noticeCopy.updateDetail,
       tab: "home",
     });
   }
@@ -2127,8 +2132,8 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       const outcome = await this.executeCommand(command);
       await this.withSession((token) => this.api.commandResult(token, command.id, outcome.result, outcome.detail))
         .catch((error: unknown) => this.addLog(`Пульт: ${messageOf(error)}`));
-      const helped = command.fromFamily && outcome.result === "done" ? FAMILY_HELP_TEXT[command.command] : undefined;
-      if (helped) this.emit("notify", { title: "Владелец семьи помог", body: helped, tab: "home" });
+      const helped = command.fromFamily && outcome.result === "done" ? this.noticeCopy.familyHelpDetail[command.command] : undefined;
+      if (helped) this.emit("notify", { title: this.noticeCopy.familyHelp, body: helped, tab: "home" });
     }
   }
 
@@ -2146,7 +2151,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
           }
           if (this.state.busy) return { result: "failed", detail: "busy" };
           await this.connect("user");
-          this.emit("notify", { title: "Levik VPN подключён", body: "Подключение включено с другого вашего устройства.", tab: "home" });
+          this.emit("notify", { title: this.noticeCopy.connected, body: this.noticeCopy.connectedDetail, tab: "home" });
           return { result: "done", detail: null };
         case "auto_server": {
           if (!this.state.settings.automaticServer) await this.updateSettings({ automaticServer: true });
@@ -2176,8 +2181,8 @@ export class AppController extends EventEmitter<AppControllerEvents> {
           if (!command.replyKey) return { result: "failed", detail: null };
           const link = await this.createSupportReport();
           this.emit("notify", {
-            title: "Собрана диагностика",
-            body: "Её запросили с другого вашего устройства. Отчёт зашифрован и откроется только там.",
+            title: this.noticeCopy.diagnosis,
+            body: this.noticeCopy.diagnosisDetail,
             tab: "profile",
           });
           return { result: "done", detail: sealForReply(command.replyKey, link) };
@@ -2206,8 +2211,8 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     for (const approval of approvals) {
       if (known.has(approval.id)) continue;
       this.emit("notify", {
-        title: "Подтвердите вход в Levik VPN",
-        body: `${approval.platformLabel} · ${approval.deviceName}. Выберите число, которое показано на этом устройстве.`,
+        title: this.noticeCopy.approveLogin,
+        body: this.noticeCopy.approveLoginDetail(approval.platformLabel, approval.deviceName),
         tab: "home",
       });
     }
@@ -2323,7 +2328,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   private async checkExpiry(): Promise<void> {
     // Signed in, the account's reminders before the end come from the notification center.
-    const due = expiryNotices(this.state.account?.subscriptions ?? [], this.notices.notified(), Date.now())
+    const due = expiryNotices(this.state.account?.subscriptions ?? [], this.notices.notified(), Date.now(), this.locale)
       .filter((item) => !this.accessToken || item.milestone === "expired");
     if (!due.length) return;
     await this.notices.remember(due.map((item) => item.key));
@@ -2973,8 +2978,8 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       this.addLog(`Обслуживание сервера ${current.name}: переключение на ${target.name}`);
       await this.selectServer(target.id);
       this.emit("notify", {
-        title: `Сервер «${current.name}» уходит на обслуживание`,
-        body: `Levik VPN заранее переключился на «${target.name}».`,
+        title: this.noticeCopy.maintenance(current.name),
+        body: this.noticeCopy.maintenanceDetail(target.name),
         tab: "home",
       });
     } catch (error) {

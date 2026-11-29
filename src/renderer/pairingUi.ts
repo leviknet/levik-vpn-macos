@@ -7,6 +7,7 @@
  * shows a QR and code for a new device, or takes the code a new device shows.
  */
 import QRCode from "qrcode";
+import type { desktopMessages } from "../desktop-core/renderer/locale";
 import type { DevicePairing, DevicePairingStatus, LevikDesktopApi } from "../shared/contracts";
 
 export type PairingIcon = "qr" | "link" | "login" | "check" | "refresh" | "close";
@@ -57,7 +58,7 @@ function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export function mountPairingUi(host: PairingUiHost): PairingUi {
+export function mountPairingUi(host: PairingUiHost, { login, pairing: copy }: Pick<ReturnType<typeof desktopMessages>, "login" | "pairing">): PairingUi {
   // Signed out: the code shown by a signed-in device.
   let signInCode = "";
   let signingIn = false;
@@ -113,7 +114,7 @@ export function mountPairingUi(host: PairingUiHost): PairingUi {
         return;
       }
       clearTimers();
-      if (next.state === "connected") host.toast(`${next.deviceName ?? "Устройство"}: вход выполнен`, "notice");
+      if (next.state === "connected") host.toast(`${next.deviceName ?? copy.device}: ${copy.signedIn}`, "notice");
       host.render();
     } catch {
       // A dropped request is retried until the code expires.
@@ -167,7 +168,7 @@ export function mountPairingUi(host: PairingUiHost): PairingUi {
     try {
       await host.api.authorizeActivation(activationCode);
       activationCode = "";
-      host.toast("Устройство авторизовано", "notice");
+      host.toast(copy.authorized, "notice");
     } catch (error) {
       host.toast(errorText(error));
     } finally {
@@ -180,58 +181,58 @@ export function mountPairingUi(host: PairingUiHost): PairingUi {
     const { icon, escapeAttribute } = host;
     return `<form class="pairing-code-form" id="pairing-sign-in-form">
       <ol class="pairing-steps">
-        <li>Откройте Levik VPN на устройстве, где вы уже вошли.</li>
-        <li>Нажмите «Подключить устройство» → «Показать QR-код».</li>
-        <li>Введите код, который показан под QR-кодом.</li>
+        <li>${login.pairingOpen}</li>
+        <li>${login.pairingShow}</li>
+        <li>${login.pairingEnter}</li>
       </ol>
-      <label for="pairing-sign-in-code">Код с другого устройства</label>
+      <label for="pairing-sign-in-code">${login.pairingCode}</label>
       <input id="pairing-sign-in-code" class="pairing-code-input" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="${PAIRING_CODE_LENGTH}" placeholder="XXXX-XXXX-XXXX" value="${escapeAttribute(signInCode)}" ${signingIn ? "readonly" : ""} />
-      <button class="button primary" type="submit" ${signingIn ? "disabled" : ""}>${signingIn ? `<span class="spinner"></span>` : icon("login")} Войти</button>
+      <button class="button primary" type="submit" ${signingIn ? "disabled" : ""}>${signingIn ? `<span class="spinner"></span>` : icon("login")} ${login.pairingSubmit}</button>
     </form>`;
   }
 
   function renderShow(): string {
     const { icon, escapeHtml } = host;
     if (status?.state === "connected") {
-      return `<div class="pairing-result" role="status">${icon("check")}<div><strong>${escapeHtml(status.deviceName ?? "Устройство")} подключено</strong><span>Подписки и серверы уже доступны на нём.</span></div></div>
-        <button class="button" id="device-pairing-create">${icon("qr")} Подключить ещё одно</button>`;
+      return `<div class="pairing-result" role="status">${icon("check")}<div><strong>${escapeHtml(status.deviceName ?? copy.device)} ${copy.connected}</strong><span>${copy.ready}</span></div></div>
+        <button class="button" id="device-pairing-create">${icon("qr")} ${copy.connectAnother}</button>`;
     }
     if (!pairing) {
-      return `<div class="card-caption">Новое устройство отсканирует этот QR-код камерой или введёт код под ним — на телевизоре или компьютере.</div>
-        <button class="button primary pairing-action" id="device-pairing-create" ${creating ? "disabled" : ""}>${creating ? `<span class="spinner"></span>` : icon("qr")} Показать QR-код</button>`;
+      return `<div class="card-caption">${copy.newDeviceHint}</div>
+        <button class="button primary pairing-action" id="device-pairing-create" ${creating ? "disabled" : ""}>${creating ? `<span class="spinner"></span>` : icon("qr")} ${login.showQr}</button>`;
     }
     const expired = status?.state === "expired";
     return `<div class="pairing-show">
-      <div class="pairing-qr ${expired ? "expired" : ""}" role="img" aria-label="QR-код для входа на новом устройстве">${pairing.qrSvg}</div>
+      <div class="pairing-qr ${expired ? "expired" : ""}" role="img" aria-label="${copy.qrLabel}">${pairing.qrSvg}</div>
       <div class="pairing-details">
-        <span class="pairing-label">Или введите код</span>
-        <strong class="pairing-code" aria-label="Код ${escapeHtml(pairing.code.split("").join(" "))}">${escapeHtml(pairing.code)}</strong>
+        <span class="pairing-label">${copy.orEnter}</span>
+        <strong class="pairing-code" aria-label="${login.codeLabel} ${escapeHtml(pairing.code.split("").join(" "))}">${escapeHtml(pairing.code)}</strong>
         <ol class="pairing-steps">
-          <li>На новом устройстве откройте Levik VPN.</li>
-          <li>Нажмите «Вход по QR-коду» и отсканируйте код или выберите «Ввести код».</li>
+          <li>${copy.open}</li>
+          <li>${copy.scan}</li>
         </ol>
-        <div class="pairing-status" role="status">${expired ? "Срок кода истёк" : `Ждём новое устройство · <span id="device-pairing-timer">${clock(secondsLeft(pairing.expiresAt))}</span>`}</div>
+        <div class="pairing-status" role="status">${expired ? copy.expired : `${copy.waiting} · <span id="device-pairing-timer">${clock(secondsLeft(pairing.expiresAt))}</span>`}</div>
         <div class="pairing-actions">
-          <button class="button" id="device-pairing-create" ${creating ? "disabled" : ""}>${icon("refresh")} ${expired ? "Новый код" : "Обновить"}</button>
-          <button class="button" id="device-pairing-close">${icon("close")} Скрыть</button>
+          <button class="button" id="device-pairing-create" ${creating ? "disabled" : ""}>${icon("refresh")} ${expired ? copy.newCode : copy.refresh}</button>
+          <button class="button" id="device-pairing-close">${icon("close")} ${copy.hide}</button>
         </div>
-        <p class="pairing-warning">Не показывайте код посторонним: он открывает вход в ваш аккаунт.</p>
+        <p class="pairing-warning">${copy.warning}</p>
       </div>
     </div>`;
   }
 
   function renderEnter(): string {
     const { icon, escapeAttribute } = host;
-    return `<div class="card-caption">Новое устройство без камеры (телевизор, компьютер) показывает QR-код и код под ним. Введите этот код здесь.</div>
-      <form class="activation-form" id="activation-form"><label for="activation-code">Код с нового устройства</label><div class="activation-controls"><input id="activation-code" type="text" inputmode="text" autocomplete="one-time-code" spellcheck="false" maxlength="${ACTIVATION_CODE_LENGTH}" placeholder="XXXX-XXXX-XXXX-XXXX" value="${escapeAttribute(activationCode)}" ${authorizing ? "readonly" : ""} /><button class="button primary" type="submit" ${authorizing ? "disabled" : ""}>${authorizing ? `<span class="spinner"></span>` : icon("link")} Авторизовать</button></div></form>`;
+    return `<div class="card-caption">${copy.enterHint}</div>
+      <form class="activation-form" id="activation-form"><label for="activation-code">${copy.codeFromNewDevice}</label><div class="activation-controls"><input id="activation-code" type="text" inputmode="text" autocomplete="one-time-code" spellcheck="false" maxlength="${ACTIVATION_CODE_LENGTH}" placeholder="XXXX-XXXX-XXXX-XXXX" value="${escapeAttribute(activationCode)}" ${authorizing ? "readonly" : ""} /><button class="button primary" type="submit" ${authorizing ? "disabled" : ""}>${authorizing ? `<span class="spinner"></span>` : icon("link")} ${copy.authorize}</button></div></form>`;
   }
 
   function renderConnectDevice(): string {
     return `<section class="section card pairing-card" aria-labelledby="pairing-title">
-      <h2 class="card-title" id="pairing-title">Подключить устройство</h2>
-      <div class="pairing-switch" role="group" aria-label="Способ подключения">
-        <button class="${mode === "show" ? "active" : ""}" data-pairing-mode="show" aria-pressed="${mode === "show"}">Показать QR-код</button>
-        <button class="${mode === "enter" ? "active" : ""}" data-pairing-mode="enter" aria-pressed="${mode === "enter"}">Ввести код</button>
+      <h2 class="card-title" id="pairing-title">${copy.connect}</h2>
+      <div class="pairing-switch" role="group" aria-label="${copy.method}">
+        <button class="${mode === "show" ? "active" : ""}" data-pairing-mode="show" aria-pressed="${mode === "show"}">${login.showQr}</button>
+        <button class="${mode === "enter" ? "active" : ""}" data-pairing-mode="enter" aria-pressed="${mode === "enter"}">${login.enterCode}</button>
       </div>
       ${mode === "show" ? renderShow() : renderEnter()}
     </section>`;

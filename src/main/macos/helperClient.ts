@@ -4,6 +4,8 @@ import { promisify } from 'node:util';
 import { connect, type Socket } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { DesktopLocale } from '../../desktop-core/shared/locale';
+import { nativeMessages } from '../nativeLocale';
 
 const execute = promisify(execFile);
 const SOCKET_PATH = '/var/run/levik-vpn/control.sock';
@@ -72,19 +74,25 @@ export class HelperClient {
   }
 
   private explainedAuthorization = false;
+  private locale: DesktopLocale = 'ru';
+
+  setLocale(locale: DesktopLocale): void {
+    this.locale = locale;
+  }
 
   private async launch(): Promise<void> {
-    if (process.platform !== 'darwin' || !app.isPackaged) throw new Error('Для VPN установите собранное macOS-приложение в «Программы»');
-    if (!app.getPath('exe').startsWith('/Applications/')) throw new Error('Переместите Levik VPN в «Программы» и запустите оттуда');
+    const copy = nativeMessages(this.locale).dialogs;
+    if (process.platform !== 'darwin' || !app.isPackaged) throw new Error(copy.installApp);
+    if (!app.getPath('exe').startsWith('/Applications/')) throw new Error(copy.runFromApplications);
     if (!this.explainedAuthorization) {
       const answer = await dialog.showMessageBox({
         type: 'info',
-        message: 'Разрешите настроить VPN',
-        detail: 'macOS попросит пароль администратора. Он нужен, чтобы настроить сетевое подключение и защиту от утечек.',
-        buttons: ['Продолжить', 'Отмена'],
+        message: copy.authorize,
+        detail: copy.authorizeDetail,
+        buttons: [copy.continue, copy.cancel],
         cancelId: 1,
       });
-      if (answer.response !== 0) throw new Error('Подключение отменено');
+      if (answer.response !== 0) throw new Error(copy.connectionCanceled);
       this.explainedAuthorization = true;
     }
     const executable = join(process.resourcesPath, 'native', 'levik-helper');
@@ -92,7 +100,7 @@ export class HelperClient {
     try {
       await execute('/usr/bin/osascript', ['-e', ADMIN_LAUNCH_SCRIPT, command], { timeout: 180_000 });
     } catch {
-      throw new Error('Разрешение macOS не получено. Повторите подключение и подтвердите запрос администратора.');
+      throw new Error(copy.authorizationFailed);
     }
     let lastError: unknown;
     for (let attempt = 0; attempt < 100; attempt++) {

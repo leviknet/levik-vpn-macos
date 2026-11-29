@@ -123,7 +123,7 @@ const FLAGS = /[\u{1F1E6}-\u{1F1FF}]/gu;
 const PROTOCOL_WORDS = /(?<![\p{L}\p{N}])(?:vless|reality|hysteria\s*2?|hy2|tuic(?:\s*v5)?)(?![\p{L}\p{N}])/giu;
 const LABEL_EDGES = /^[\s\p{Extended_Pictographic}\uFE0F\u200D·|,:;()–—-]+|[\s\p{Extended_Pictographic}\uFE0F\u200D·|,:;()–—-]+$/gu;
 
-export function groupByCountry(servers: readonly TunnelServer[]): CountryGroup[] {
+export function groupByCountry(servers: readonly TunnelServer[], numbered = (index: number) => `Сервер ${index}`): CountryGroup[] {
   const countries: CountryGroup[] = [];
   for (const group of groupServers(servers)) {
     const country = groupedCountry(group);
@@ -133,7 +133,7 @@ export function groupByCountry(servers: readonly TunnelServer[]): CountryGroup[]
     else countries.push({ id: country === null ? group.id : `country:${country}`, countryCode: country ?? "", nodes: [node] });
   }
   for (const country of countries) {
-    if (country.countryCode) nameNodes(country);
+    if (country.countryCode) nameNodes(country, numbered);
   }
   return countries;
 }
@@ -172,11 +172,11 @@ function groupedCountry(group: ServerGroup): string | null {
   return countryName(group.countryCode) === null ? null : group.countryCode;
 }
 
-function nameNodes(country: CountryGroup): void {
+function nameNodes(country: CountryGroup, numbered: (index: number) => string): void {
   const seen = new Map<string, number>();
   country.nodes.forEach((node, index) => {
     const label = node.variants.map((variant) => serverLabel(variant.name, country.countryCode)).find((item) => item !== null) ?? null;
-    const base = label ?? `Сервер ${index + 1}`;
+    const base = label ?? numbered(index + 1);
     const key = base.toLocaleLowerCase("ru");
     const count = (seen.get(key) ?? 0) + 1;
     seen.set(key, count);

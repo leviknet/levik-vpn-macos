@@ -1,4 +1,6 @@
 import { KeyboardNavigation, patchHtml, tabKeyShortcut } from "../desktop-core/renderer/accessibility";
+import { desktopMessages } from "../desktop-core/renderer/locale";
+import { desktopFeatureMessages } from "../desktop-core/renderer/featureLocale";
 import { TrafficRates, trafficStatsMarkup, updateTrafficChart, updateTrafficHistory } from "../desktop-core/renderer/traffic";
 import { EXTERNAL_AUTO_ID } from "../shared/externalPool";
 import { renderGuestScreen } from "./guest";
@@ -7,7 +9,7 @@ import { isDiagnosisAction } from "../shared/contracts";
 import { activeVariant, countryName, groupByCountry, serverProtocolShortLabel, type CountryGroup, type CountryServer } from "../shared/serverGroups";
 import { shouldShowLogin } from "../shared/sessionState";
 import QRCode from "qrcode";
-import { isFinalState, REMOTE_COMMANDS, REMOTE_COMMAND_LABELS, remoteIdleHint, remoteStatusText } from "../shared/remote";
+import { isFinalState, REMOTE_COMMANDS, remoteCommandLabel, remoteIdleHint, remoteStatusText } from "../shared/remote";
 import type { IssuedCommand, RemoteCommand, RemoteDevice } from "../shared/remote";
 import { dropStatusText, formatDropBytes, isOpenDropState } from "../shared/drop";
 import type { DropControl, DropDevice, DropTransfer } from "../shared/drop";
@@ -15,6 +17,10 @@ import { dropAmountText, dropDeviceStatus, dropFilesText, dropPercent, mountDrop
 import { mountPairingUi } from "./pairingUi";
 
 const SUPPORT_CHAT_URL = "https://t.me/leviksupportbot";
+const desktopLocale = window.levik.locale === "en" ? "en" : "ru";
+const copy = desktopMessages(desktopLocale, "macos");
+const features = desktopFeatureMessages(desktopLocale);
+document.documentElement.lang = desktopLocale;
 
 let state: AppSnapshot | null = null;
 let guestScreenOpen = false;
@@ -70,6 +76,7 @@ const DROP_STALE_MS = 30_000;
 const root = requiredElement("app");
 const trafficRates = new TrafficRates();
 const dropUi = mountDropUi({
+  locale: desktopLocale,
   drop: () => (state && state.account && state.drop.available && !shouldShowLogin(state) ? state.drop : null),
   icon,
   busy: (id) => dropBusy.has(id),
@@ -79,7 +86,7 @@ const dropUi = mountDropUi({
   control: (id, action) => void dropAction(id, () => window.levik.controlDrop(id, action)),
   showFiles: (id) => void run(() => window.levik.showDropFiles(id)),
   toast: (message) => showToast(message),
-  fileManagerHint: "Перетащите файлы из Finder",
+  fileManagerHint: features.drop.macFileManagerHint,
 });
 const pairingUi = mountPairingUi({
   api: window.levik,
@@ -90,7 +97,7 @@ const pairingUi = mountPairingUi({
   toast: (message) => showToast(message),
   pairingVisible: () => Boolean(state && !shouldShowLogin(state) && !state.guest && !guestScreenOpen && activeTab === "profile"),
   listen,
-});
+}, copy);
 
 const keyboard = new KeyboardNavigation(root, (modal) => {
   switch (modal.getAttribute("aria-labelledby")) {
@@ -120,8 +127,8 @@ function render(preserveScroll = true): void {
   try { renderContent(preserveScroll); }
   finally {
     keyboard.afterRender();
-    updateTrafficChart(root, trafficRates, formatBytes);
-    updateTrafficHistory(root, state?.trafficHistory ?? [], formatBytes);
+    updateTrafficChart(root, trafficRates, formatBytes, desktopLocale);
+    updateTrafficHistory(root, state?.trafficHistory ?? [], formatBytes, desktopLocale);
   }
 }
 
@@ -155,7 +162,7 @@ const sessionDurationTimer = setInterval(() => {
   if (document.hidden) return;
   if (state) {
     trafficRates.sample(state, performance.now());
-    updateTrafficChart(root, trafficRates, formatBytes);
+    updateTrafficChart(root, trafficRates, formatBytes, desktopLocale);
   }
   document.querySelectorAll<HTMLElement>("[data-session-duration]").forEach((element) => {
     element.textContent = formatDuration(sessionSeconds());
@@ -169,14 +176,14 @@ function renderContent(preserveScroll: boolean): void {
   const processScrollTop = preserveScroll ? document.querySelector<HTMLElement>(".process-list")?.scrollTop ?? 0 : 0;
   if (!state) {
     renderedSnapshotKey = null;
-    patchHtml(root, `<main class="login"><div class="spinner" aria-label="Загрузка"></div></main>`);
+    patchHtml(root, `<main class="login"><div class="spinner" aria-label="${copy.shell.loading}"></div></main>`);
     return;
   }
   document.documentElement.dataset.theme = state.settings.theme;
   renderedSnapshotKey = snapshotRenderKey(state);
   dropUi.update();
   if (state.guest || guestScreenOpen) {
-    renderGuestScreen(root, state, "macos", run, () => { guestScreenOpen = false; render(); });
+    renderGuestScreen(root, state, "macos", run, () => { guestScreenOpen = false; render(); }, desktopLocale);
     return;
   }
   if (shouldShowLogin(state)) {
@@ -192,15 +199,15 @@ function renderContent(preserveScroll: boolean): void {
           <img class="brand-mark" src="../assets/logo.png" alt="" width="42" height="42" />
           <div><div class="brand-name">Levik VPN</div><div class="brand-caption">macOS</div></div>
         </div>
-        <nav class="nav" aria-label="Основная навигация">
-          ${navButton("home", "Главная", "home")}
-          ${navButton("servers", "Серверы", "servers")}
-          ${navButton("stats", "Статистика", "stats")}
-          ${navButton("profile", "Профиль", "profile")}
+        <nav class="nav" aria-label="${copy.shell.navigation}">
+          ${navButton("home", copy.shell.home, "home")}
+          ${navButton("servers", copy.shell.servers, "servers")}
+          ${navButton("stats", copy.shell.stats, "stats")}
+          ${navButton("profile", copy.shell.profile, "profile")}
         </nav>
         <div class="sidebar-status">
           <div class="status-line"><span class="status-dot ${escapeHtml(state.status)}"></span><span>${statusTitle(state.status)}</span></div>
-          <div class="status-subtitle">${escapeHtml(state.statusDetail ?? "VPN готов к подключению")}</div>
+          <div class="status-subtitle">${escapeHtml(state.statusDetail ?? copy.home.ready)}</div>
         </div>
       </aside>
       <main class="content"><div class="content-inner">${activeTab === "home" ? renderUpdateNews() + renderUpdateNotice() : ""}${renderAnnouncements()}${renderTelemetryNotice()}${renderPage()}</div></main>
@@ -232,39 +239,41 @@ function renderContent(preserveScroll: boolean): void {
 
 /** «Показать QR-код»: a signed-in device scans it, or types the code under it. */
 function renderLoginQr(): string {
+  const login = copy.login;
   if (!(loginWaiting && loginMode === "qr")) {
-    return `<p class="login-qr-caption">Срок QR-кода истёк.</p>
-      <button class="button primary login-primary" id="qr-restart-button" ${state?.busy ? "disabled" : ""}>${icon("refresh")} Показать новый QR-код</button>`;
+    return `<p class="login-qr-caption">${login.expired}</p>
+      <button class="button primary login-primary" id="qr-restart-button" ${state?.busy ? "disabled" : ""}>${icon("refresh")} ${login.newQr}</button>`;
   }
-  return `<div class="login-qr" role="img" aria-label="QR-код для входа">${authorizationQrSvg ?? `<span class="spinner"></span>`}</div>
-    ${authorizationCode ? `<div class="login-code" aria-label="Код ${escapeAttribute(authorizationCode.split("").join(" "))}">${escapeHtml(authorizationCode)}</div>` : ""}
-    <p class="login-qr-caption">На устройстве, где вы уже вошли, откройте Levik VPN → «Подключить устройство» и отсканируйте этот QR-код. Без камеры выберите там «Ввести код» и введите код выше.</p>
+  return `<div class="login-qr" role="img" aria-label="${login.qrLabel}">${authorizationQrSvg ?? `<span class="spinner"></span>`}</div>
+    ${authorizationCode ? `<div class="login-code" aria-label="${login.codeLabel} ${escapeAttribute(authorizationCode.split("").join(" "))}">${escapeHtml(authorizationCode)}</div>` : ""}
+    <p class="login-qr-caption">${login.scanHint}</p>
     ${renderLoginMatch()}`;
 }
 
 function renderLogin(): void {
+  const login = copy.login;
   const qrActive = qrPanel !== null;
   patchHtml(root, `
     <main class="login">
       <section class="login-card card">
         <div class="login-shield">${icon("shield")}</div>
-        <h1>Добро пожаловать в Levik VPN</h1>
-        <p>Войдите в Levik Account, чтобы синхронизировать подписку и получить защищённый профиль для этого компьютера.</p>
+        <h1>${login.welcome}</h1>
+        <p>${login.intro}</p>
         ${qrActive ? `
-          <div class="pairing-switch login-switch" role="group" aria-label="Вход по QR-коду">
-            <button class="${qrPanel === "show" ? "active" : ""}" data-login-qr="show" aria-pressed="${qrPanel === "show"}">Показать QR-код</button>
-            <button class="${qrPanel === "enter" ? "active" : ""}" data-login-qr="enter" aria-pressed="${qrPanel === "enter"}">Ввести код</button>
+          <div class="pairing-switch login-switch" role="group" aria-label="${login.qrSignIn}">
+            <button class="${qrPanel === "show" ? "active" : ""}" data-login-qr="show" aria-pressed="${qrPanel === "show"}">${login.showQr}</button>
+            <button class="${qrPanel === "enter" ? "active" : ""}" data-login-qr="enter" aria-pressed="${qrPanel === "enter"}">${login.enterCode}</button>
           </div>
           ${qrPanel === "show" ? renderLoginQr() : pairingUi.renderCodeSignIn()}
-          <button class="button login-secondary" id="cancel-login-button">${icon("close")} Отмена</button>
+          <button class="button login-secondary" id="cancel-login-button">${icon("close")} ${login.cancel}</button>
         ` : `<button class="button primary login-primary" id="login-button" ${state?.busy || loginWaiting ? "disabled" : ""}>
-          ${state?.busy ? `<span class="spinner"></span>` : icon("login")} ${loginWaiting ? "Ожидание подтверждения…" : "Войти через Levik Account"}
+          ${state?.busy ? `<span class="spinner"></span>` : icon("login")} ${loginWaiting ? login.waiting : login.signIn}
         </button>
         ${loginWaiting ? renderLoginMatch() : ""}
-        ${loginWaiting && authorizationUri ? `<button class="button compact login-secondary" id="reopen-login-button">${icon("external")} ${approvalRequested ? "Подтвердить в браузере" : "Повторно открыть подтверждение"}</button>` : ""}
-        ${!loginWaiting ? `<button class="button login-secondary" id="qr-login-button">${icon("qr")} Вход по QR-коду</button>` : ""}`}
-        <button class="button login-secondary" id="guest-open" ${state?.busy || loginWaiting ? "disabled" : ""}>Получить интернет от телефона</button>
-        <div class="login-status">${escapeHtml(state?.statusDetail ?? (loginWaiting && !authorizationMatch ? "Завершите вход в открывшемся браузере" : ""))}</div>
+        ${loginWaiting && authorizationUri ? `<button class="button compact login-secondary" id="reopen-login-button">${icon("external")} ${approvalRequested ? login.confirmBrowser : login.reopenBrowser}</button>` : ""}
+        ${!loginWaiting ? `<button class="button login-secondary" id="qr-login-button">${icon("qr")} ${login.qrSignIn}</button>` : ""}`}
+        <button class="button login-secondary" id="guest-open" ${state?.busy || loginWaiting ? "disabled" : ""}>${login.guest}</button>
+        <div class="login-status">${escapeHtml(state?.statusDetail ?? (loginWaiting && !authorizationMatch ? login.browserHint : ""))}</div>
       </section>
     </main>`);
   listen(document.getElementById("guest-open"), "click", openGuestScreen);
@@ -315,63 +324,65 @@ function renderPage(): string {
 
 function renderHome(): string {
   if (!state) return "";
+  const home = copy.home;
   const connected = state.status === "connected";
   const transitional = ["connecting", "disconnecting", "reconnecting"].includes(state.status);
   const cancellableProbe = state.smartAutoProbing === true;
   const disconnectAction = connected || cancellableProbe || (state.status === "error" && state.settings.killSwitch);
   const server = selectedServer();
   return `
-    <header class="page-header"><div><h1>Главная</h1><div class="subtitle">Защищённый доступ к интернету</div></div></header>
+    <header class="page-header"><div><h1>${copy.shell.home}</h1><div class="subtitle">${home.subtitle}</div></div></header>
     <div class="home-grid">
       <section class="connection-card card">
-        <div class="connection-label">Состояние соединения</div>
+        <div class="connection-label">${home.connection}</div>
         <div class="connection-title ${connected ? "connected" : ""}">${statusTitle(state.status)}</div>
-        <button class="power-button ${connected ? "connected" : ""} ${transitional ? "transitioning" : ""}" id="power-button" aria-label="${disconnectAction ? "Отключить VPN" : transitional ? statusTitle(state.status) : "Подключить VPN"}" aria-busy="${transitional}" ${(transitional || state.busy) && !cancellableProbe ? "disabled" : ""}>${icon("power")}</button>
+        <button class="power-button ${connected ? "connected" : ""} ${transitional ? "transitioning" : ""}" id="power-button" aria-label="${disconnectAction ? home.disconnect : transitional ? statusTitle(state.status) : home.connect}" aria-busy="${transitional}" ${(transitional || state.busy) && !cancellableProbe ? "disabled" : ""}>${icon("power")}</button>
         <label class="home-server-picker">
           <span class="home-server-flag" aria-hidden="true">${countryFlagSvg(server?.countryCode ?? null)}</span>
-          <select id="home-server-select" aria-label="Сервер быстрого подключения" ${state.servers.length && !state.busy ? "" : "disabled"}>
-            ${state.servers.length ? `<option value="auto" ${state.settings.automaticServer ? "selected" : ""}>${escapeHtml(state.settings.automaticServer && automaticServerName() ? `Автоматически · ${automaticServerName()}` : "Автовыбор")}</option>${state.servers.some((server) => server.id === EXTERNAL_AUTO_ID) ? `<option value="${EXTERNAL_AUTO_ID}" ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}>Безлимитные серверы · Автовыбор</option>` : ""}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID)).map(serverOptions).join("")}` : `<option>Сервер не выбран</option>`}
+          <select id="home-server-select" aria-label="${home.quickServer}" ${state.servers.length && !state.busy ? "" : "disabled"}>
+            ${state.servers.length ? `<option value="auto" ${state.settings.automaticServer ? "selected" : ""}>${escapeHtml(state.settings.automaticServer && automaticServerName() ? `${home.automatic} · ${automaticServerName()}` : home.auto)}</option>${state.servers.some((server) => server.id === EXTERNAL_AUTO_ID) ? `<option value="${EXTERNAL_AUTO_ID}" ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}>${home.unlimitedAuto}</option>` : ""}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID), copy.servers.numbered).map(serverOptions).join("")}` : `<option>${home.noServer}</option>`}
           </select>
         </label>
-        <div class="connection-detail">${escapeHtml(state.statusDetail ?? "Нажмите кнопку, чтобы включить защиту")}</div>
-        ${state.pauseUntil ? `<p class="connection-detail">VPN на паузе до ${escapeHtml(new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" }).format(state.pauseUntil))}</p>` : ""}
-        ${state.status === "error" ? `<button class="button compact" id="home-diagnosis-button">Почему не работает?</button>` : ""}
+        <div class="connection-detail">${escapeHtml(state.statusDetail ?? home.connectHint)}</div>
+        ${state.pauseUntil ? `<p class="connection-detail">${home.paused} ${escapeHtml(new Intl.DateTimeFormat(desktopLocale, { hour: "2-digit", minute: "2-digit" }).format(state.pauseUntil))}</p>` : ""}
+        ${state.status === "error" ? `<button class="button compact" id="home-diagnosis-button">${home.diagnose}</button>` : ""}
         ${externalPoolProgress()}
       </section>
       <div class="side-stack">
-        <section class="compact-card card"><h2 class="card-title">Текущая сессия</h2><div class="card-caption">Счётчики рассчитываются локально</div><div class="metric-grid"><div class="metric"><div class="metric-label">Время</div><div class="metric-value" data-session-duration>${formatDuration(sessionSeconds())}</div></div><div class="metric"><div class="metric-label">Режим</div><div class="metric-value">${routingTitle(state.settings.routingMode)}</div></div></div></section>
-        <section class="compact-card card"><h2 class="card-title">Защита соединения</h2><div class="card-caption">Автовосстановление туннеля и защищённый DNS</div><div class="metric-grid"><div class="metric"><div class="metric-label">Переподключение</div><div class="metric-value">${state.settings.autoReconnect ? "Вкл." : "Выкл."}</div></div><div class="metric"><div class="metric-label">DNS</div><div class="metric-value">${state.settings.useDoh ? "Шифруется" : "Обычный"}</div></div></div></section>
+        <section class="compact-card card"><h2 class="card-title">${home.session}</h2><div class="card-caption">${home.localCounters}</div><div class="metric-grid"><div class="metric"><div class="metric-label">${home.duration}</div><div class="metric-value" data-session-duration>${formatDuration(sessionSeconds())}</div></div><div class="metric"><div class="metric-label">${home.mode}</div><div class="metric-value">${routingTitle(state.settings.routingMode)}</div></div></div></section>
+        <section class="compact-card card"><h2 class="card-title">${home.protection}</h2><div class="card-caption">${home.protectionHint}</div><div class="metric-grid"><div class="metric"><div class="metric-label">${home.reconnect}</div><div class="metric-value">${state.settings.autoReconnect ? home.on : home.off}</div></div><div class="metric"><div class="metric-label">DNS</div><div class="metric-value">${state.settings.useDoh ? home.encrypted : home.ordinary}</div></div></div></section>
       </div>
     </div>`;
 }
 
 function externalPoolCard(): string {
   if (!state?.servers.some((server) => server.id === EXTERNAL_AUTO_ID)) return "";
-  return `<div class="server-card ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}" data-server-filter="безлимитные серверы автовыбор" data-server-favorite="false"><button class="server-select" data-server-id="${EXTERNAL_AUTO_ID}" aria-label="Выбрать безлимитные серверы"><span class="server-flag auto-flag" aria-hidden="true">${icon("servers")}</span><span class="server-copy"><span class="server-name">Безлимитные серверы</span><span class="server-meta">Автовыбор с проверкой интернета · список сохранён</span></span><span class="radio"></span></button></div>`;
+  return `<div class="server-card ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}" data-server-filter="${copy.servers.unlimitedSearch}" data-server-favorite="false"><button class="server-select" data-server-id="${EXTERNAL_AUTO_ID}" aria-label="${copy.servers.selectUnlimited}"><span class="server-flag auto-flag" aria-hidden="true">${icon("servers")}</span><span class="server-copy"><span class="server-name">${copy.servers.unlimited}</span><span class="server-meta">${copy.servers.unlimitedHint}</span></span><span class="radio"></span></button></div>`;
 }
 
 function externalPoolProgress(): string {
   const progress = state?.externalPoolProgress;
   if (!progress) return "";
-  return `<div class="external-check" role="status" aria-live="polite"><div class="external-check-orbit" aria-hidden="true"><span></span><span></span><span></span></div><strong>Ищем рабочий маршрут</strong><p>Проверяем передачу данных через серверы. Это может занять несколько минут.</p><progress max="${progress.total}" value="${progress.checked}" aria-label="Проверено серверов"></progress><small>Проверено ${progress.checked} из ${progress.total} · нажмите кнопку питания для отмены</small></div>`;
+  const home = copy.home;
+  return `<div class="external-check" role="status" aria-live="polite"><div class="external-check-orbit" aria-hidden="true"><span></span><span></span><span></span></div><strong>${home.routeSearch}</strong><p>${home.routeSearchHint}</p><progress max="${progress.total}" value="${progress.checked}" aria-label="${home.checkedServers}"></progress><small>${home.routeSearchCount(progress.checked, progress.total)}</small></div>`;
 }
 
 function renderServers(): string {
   if (!state) return "";
   return `
-    <header class="page-header"><div><h1>VPN-серверы</h1><div class="subtitle">Выберите точку подключения Levik VPN</div></div><div class="toolbar"><button class="button icon-button ${favoritesOnly ? "active" : ""}" id="favorites-filter-button" aria-label="Показать избранные" aria-pressed="${favoritesOnly}">${icon("star")}</button><button class="button icon-button" id="ping-button" aria-label="Измерить задержку">${icon("pulse")}</button><button class="button icon-button" id="refresh-button" aria-label="Обновить профиль">${icon("refresh")}</button></div></header>
-    <label class="server-search"><span>${icon("search")}</span><input id="server-search-input" type="search" aria-label="Поиск по серверу или стране" aria-keyshortcuts="/" placeholder="Поиск по серверу или стране" autocomplete="off" value="${escapeAttribute(serverSearchQuery)}" /></label>
-    ${state.servers.length ? `<div class="server-list">${autoCard()}${externalPoolCard()}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID)).map(countryCard).join("")}</div><div class="empty card-flat server-empty" hidden>Серверы не найдены</div>` : `<div class="empty card-flat">Для выбранной подписки нет совместимых серверов</div>`}`;
+    <header class="page-header"><div><h1>${copy.servers.title}</h1><div class="subtitle">${copy.servers.subtitle}</div></div><div class="toolbar"><button class="button icon-button ${favoritesOnly ? "active" : ""}" id="favorites-filter-button" aria-label="${copy.servers.favorites}" aria-pressed="${favoritesOnly}">${icon("star")}</button><button class="button icon-button" id="ping-button" aria-label="${copy.servers.ping}">${icon("pulse")}</button><button class="button icon-button" id="refresh-button" aria-label="${copy.servers.refresh}">${icon("refresh")}</button></div></header>
+    <label class="server-search"><span>${icon("search")}</span><input id="server-search-input" type="search" aria-label="${copy.servers.searchHint}" aria-keyshortcuts="/" placeholder="${copy.servers.searchHint}" autocomplete="off" value="${escapeAttribute(serverSearchQuery)}" /></label>
+    ${state.servers.length ? `<div class="server-list">${autoCard()}${externalPoolCard()}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID), copy.servers.numbered).map(countryCard).join("")}</div><div class="empty card-flat server-empty" hidden>${copy.servers.noResults}</div>` : `<div class="empty card-flat">${copy.servers.empty}</div>`}`;
 }
 
-const maintenanceTime = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
+const maintenanceTime = new Intl.DateTimeFormat(desktopLocale === "en" ? "en-US" : "ru-RU", { hour: "2-digit", minute: "2-digit" });
 
 /** Node load from the website: free below 0.4, busy below 0.75, crowded above. */
 function serverLoadLabel(load: number | undefined): { level: "free" | "busy" | "full"; text: string } | null {
   if (load === undefined) return null;
-  if (load < 0.4) return { level: "free", text: "свободен" };
-  if (load < 0.75) return { level: "busy", text: "средняя нагрузка" };
-  return { level: "full", text: "загружен" };
+  if (load < 0.4) return { level: "free", text: copy.servers.load.free };
+  if (load < 0.75) return { level: "busy", text: copy.servers.load.busy };
+  return { level: "full", text: copy.servers.load.full };
 }
 
 /** The server picked by hand; null while Smart Auto chooses. */
@@ -382,7 +393,7 @@ function manualServerId(): string | null {
 /** «Германия · Франкфурт» for the server Smart Auto is on now. */
 function automaticServerName(): string | null {
   if (!state?.selectedServerId) return null;
-  for (const country of groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID))) {
+  for (const country of groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID), copy.servers.numbered)) {
     const node = country.nodes.find((item) => item.variants.some((variant) => variant.id === state?.selectedServerId));
     if (node) return country.nodes.length > 1 ? `${countryTitle(country)} · ${node.label}` : countryTitle(country);
   }
@@ -395,8 +406,8 @@ function autoCard(): string {
   const automatic = state.settings.automaticServer;
   const current = automatic ? automaticServerName() : null;
   const latency = current && state.selectedServerId ? ` · ${latencyLabel(state.serverLatencies[state.selectedServerId])}` : "";
-  const meta = current ? `Сейчас: ${escapeHtml(current)}${escapeHtml(latency)}` : "Быстрый и свободный сервер, который работает в вашей сети";
-  return `<div class="server-card auto-card ${automatic ? "selected" : ""}" data-server-filter="автоматически авто smart auto" data-server-favorite="false"><button class="server-select" id="auto-server-button" aria-pressed="${automatic}" aria-label="Автоматически: Levik выбирает лучший сервер"><span class="server-flag auto-flag" aria-hidden="true">${icon("servers")}</span><span class="server-copy"><span class="server-name">Автоматически</span><span class="server-meta">${meta}</span></span><span class="radio"></span></button></div>`;
+  const meta = current ? `${copy.servers.current} ${escapeHtml(current)}${escapeHtml(latency)}` : copy.servers.autoHint;
+  return `<div class="server-card auto-card ${automatic ? "selected" : ""}" data-server-filter="${copy.servers.autoSearch}" data-server-favorite="false"><button class="server-select" id="auto-server-button" aria-pressed="${automatic}" aria-label="${copy.servers.selectAuto}"><span class="server-flag auto-flag" aria-hidden="true">${icon("servers")}</span><span class="server-copy"><span class="server-name">${copy.servers.automatic}</span><span class="server-meta">${meta}</span></span><span class="radio"></span></button></div>`;
 }
 
 /** Quick-connect choices: one per server, «Германия · Франкфурт» when the country has several. */
@@ -423,13 +434,13 @@ function countryCard(country: CountryGroup): string {
     .filter((value): value is number => typeof value === "number");
   const latency = selectedNode
     ? latencyLabel(state?.serverLatencies[activeVariant(selectedNode, selectedId).id])
-    : latencies.length ? `от ${Math.min(...latencies)} мс` : "не измерен";
-  const summary = [`${country.nodes.length} ${serverCountWord(country.nodes.length)}`, selectedNode?.label, latency].filter(Boolean).join(" · ");
+    : latencies.length ? copy.servers.minimumLatency(Math.min(...latencies)) : copy.servers.unmeasured;
+  const summary = [copy.servers.count(country.nodes.length), selectedNode?.label, latency].filter(Boolean).join(" · ");
   const filter = [title, code, ...country.nodes.flatMap((node) => [node.label, ...node.variants.map((variant) => `${variant.name} ${serverProtocolShortLabel(variant)}`)])]
-    .join(" ").toLocaleLowerCase("ru");
+    .join(" ").toLocaleLowerCase(desktopLocale);
   const listId = `country-servers-${code}`;
-  const action = selectedNode ? `${title}, выбран: ${selectedNode.label}` : `Выбрать лучший сервер: ${title}`;
-  return `<div class="server-card country-card ${selectedNode ? "selected" : ""} ${expanded ? "expanded" : ""}" data-server-filter="${escapeAttribute(filter)}" data-server-favorite="${favorite}"><button class="server-select" data-country-code="${escapeAttribute(code)}" aria-label="${escapeAttribute(action)}"><span class="server-flag" aria-hidden="true">${countryFlagSvg(code)}</span><span class="server-copy"><span class="server-name">${escapeHtml(title)}${favorite ? `<span class="country-favorite" aria-hidden="true">${icon("star")}</span>` : ""}</span><span class="server-meta">${escapeHtml(summary)}</span></span><span class="radio"></span></button><button class="country-toggle" data-country-toggle="${escapeAttribute(code)}" aria-expanded="${expanded}" aria-controls="${escapeAttribute(listId)}" aria-label="${escapeAttribute(`Серверы: ${title}`)}">${icon("chevron")}</button><div class="country-servers" id="${escapeAttribute(listId)}" role="group" aria-label="${escapeAttribute(`Серверы: ${title}`)}" ${expanded ? "" : "hidden"}>${country.nodes.map((node) => countryNodeRow(node, title)).join("")}</div></div>`;
+  const action = selectedNode ? copy.servers.selected(title, selectedNode.label) : copy.servers.selectBest(title);
+  return `<div class="server-card country-card ${selectedNode ? "selected" : ""} ${expanded ? "expanded" : ""}" data-server-filter="${escapeAttribute(filter)}" data-server-favorite="${favorite}"><button class="server-select" data-country-code="${escapeAttribute(code)}" aria-label="${escapeAttribute(action)}"><span class="server-flag" aria-hidden="true">${countryFlagSvg(code)}</span><span class="server-copy"><span class="server-name">${escapeHtml(title)}${favorite ? `<span class="country-favorite" aria-hidden="true">${icon("star")}</span>` : ""}</span><span class="server-meta">${escapeHtml(summary)}</span></span><span class="radio"></span></button><button class="country-toggle" data-country-toggle="${escapeAttribute(code)}" aria-expanded="${expanded}" aria-controls="${escapeAttribute(listId)}" aria-label="${escapeAttribute(copy.servers.inCountry(title))}">${icon("chevron")}</button><div class="country-servers" id="${escapeAttribute(listId)}" role="group" aria-label="${escapeAttribute(copy.servers.inCountry(title))}" ${expanded ? "" : "hidden"}>${country.nodes.map((node) => countryNodeRow(node, title)).join("")}</div></div>`;
 }
 
 /** A country with one server, or an entry that is never grouped: one card as before. */
@@ -440,8 +451,8 @@ function serverCard(node: CountryServer, country: CountryGroup): string {
   const title = countryTitle(country);
   const maintenance = maintenanceLabel(node);
   const place = country.countryCode ? (node.labelled ? `${node.label} · ` : "") : `${countryLabel(server.countryCode)} · `;
-  const filter = `${title} ${node.label} ${node.variants.map((variant) => `${variant.name} ${serverProtocolShortLabel(variant)}`).join(" ")} ${countryLabel(server.countryCode)} ${server.countryCode}`.toLocaleLowerCase("ru");
-  return `<div class="server-card ${selected ? "selected" : ""}" data-server-filter="${escapeAttribute(filter)}" data-server-favorite="${favorite}"><button class="server-select" data-server-id="${escapeAttribute(server.id)}" aria-label="Выбрать ${escapeAttribute(title)}${maintenance ? `, ${escapeAttribute(maintenance.toLocaleLowerCase("ru"))}` : ""}"><span class="server-flag" aria-hidden="true">${countryFlagSvg(server.countryCode)}</span><span class="server-copy"><span class="server-name">${escapeHtml(title)}</span><span class="server-meta">${escapeHtml(place)}${serverStatus(server, maintenance)}</span>${maintenance ? `<span class="server-maintenance">${escapeHtml(maintenance)}</span>` : ""}</span><span class="radio"></span></button>${favoriteButton(node, server)}${protocolSwitch(node, server, title)}</div>`;
+  const filter = `${title} ${node.label} ${node.variants.map((variant) => `${variant.name} ${serverProtocolShortLabel(variant)}`).join(" ")} ${countryLabel(server.countryCode)} ${server.countryCode}`.toLocaleLowerCase(desktopLocale);
+  return `<div class="server-card ${selected ? "selected" : ""}" data-server-filter="${escapeAttribute(filter)}" data-server-favorite="${favorite}"><button class="server-select" data-server-id="${escapeAttribute(server.id)}" aria-label="${copy.servers.choose} ${escapeAttribute(title)}${maintenance ? `, ${escapeAttribute(maintenance.toLocaleLowerCase(desktopLocale))}` : ""}"><span class="server-flag" aria-hidden="true">${countryFlagSvg(server.countryCode)}</span><span class="server-copy"><span class="server-name">${escapeHtml(title)}</span><span class="server-meta">${escapeHtml(place)}${serverStatus(server, maintenance)}</span>${maintenance ? `<span class="server-maintenance">${escapeHtml(maintenance)}</span>` : ""}</span><span class="radio"></span></button>${favoriteButton(node, server)}${protocolSwitch(node, server, title)}</div>`;
 }
 
 /** One server inside an opened country. */
@@ -450,7 +461,7 @@ function countryNodeRow(node: CountryServer, countryTitle: string): string {
   const selected = node.variants.some((variant) => variant.id === manualServerId());
   const maintenance = maintenanceLabel(node);
   const name = `${countryTitle}, ${node.label}`;
-  return `<div class="country-node ${selected ? "selected" : ""}"><button class="server-select" data-server-id="${escapeAttribute(server.id)}" aria-label="Выбрать ${escapeAttribute(name)}${maintenance ? `, ${escapeAttribute(maintenance.toLocaleLowerCase("ru"))}` : ""}"><span class="server-copy"><span class="server-name">${escapeHtml(node.label)}</span><span class="server-meta">${serverStatus(server, maintenance)}</span>${maintenance ? `<span class="server-maintenance">${escapeHtml(maintenance)}</span>` : ""}</span><span class="radio"></span></button>${favoriteButton(node, server)}${protocolSwitch(node, server, name)}</div>`;
+  return `<div class="country-node ${selected ? "selected" : ""}"><button class="server-select" data-server-id="${escapeAttribute(server.id)}" aria-label="${copy.servers.choose} ${escapeAttribute(name)}${maintenance ? `, ${escapeAttribute(maintenance.toLocaleLowerCase(desktopLocale))}` : ""}"><span class="server-copy"><span class="server-name">${escapeHtml(node.label)}</span><span class="server-meta">${serverStatus(server, maintenance)}</span>${maintenance ? `<span class="server-maintenance">${escapeHtml(maintenance)}</span>` : ""}</span><span class="radio"></span></button>${favoriteButton(node, server)}${protocolSwitch(node, server, name)}</div>`;
 }
 
 /** Protocol, latency and load; HTML. */
@@ -460,12 +471,12 @@ function serverStatus(server: TunnelServer, maintenance: string): string {
 }
 
 function latencyLabel(latency: number | null | undefined): string {
-  return latency === undefined ? "не измерен" : latency === null ? "нет ответа" : `${latency} мс`;
+  return latency === undefined ? copy.servers.unmeasured : latency === null ? copy.servers.noResponse : copy.servers.latency(latency);
 }
 
 function maintenanceLabel(node: CountryServer): string {
   const end = node.variants.map((variant) => state?.serverMaintenance[variant.id]).find((value) => value !== undefined);
-  return end === undefined ? "" : `Обслуживание до ${maintenanceTime.format(end)}`;
+  return end === undefined ? "" : copy.servers.maintenance(maintenanceTime.format(end));
 }
 
 function isFavoriteNode(node: CountryServer): boolean {
@@ -474,55 +485,49 @@ function isFavoriteNode(node: CountryServer): boolean {
 
 function favoriteButton(node: CountryServer, server: TunnelServer): string {
   const favorite = isFavoriteNode(node);
-  return `<button class="favorite-button ${favorite ? "active" : ""}" data-favorite-server-id="${escapeAttribute(server.id)}" data-favorite-group-ids="${escapeAttribute(node.variants.map((variant) => variant.id).join(","))}" aria-label="${favorite ? "Удалить из избранного" : "Добавить в избранное"}" aria-pressed="${favorite}">${icon("star")}</button>`;
+  return `<button class="favorite-button ${favorite ? "active" : ""}" data-favorite-server-id="${escapeAttribute(server.id)}" data-favorite-group-ids="${escapeAttribute(node.variants.map((variant) => variant.id).join(","))}" aria-label="${favorite ? copy.servers.removeFavorite : copy.servers.addFavorite}" aria-pressed="${favorite}">${icon("star")}</button>`;
 }
 
 function protocolSwitch(node: CountryServer, server: TunnelServer, title: string): string {
   if (node.variants.length < 2) return "";
-  return `<div class="protocol-switch" role="radiogroup" aria-label="Протокол: ${escapeAttribute(title)}">${node.variants.map((variant) => {
+  return `<div class="protocol-switch" role="radiogroup" aria-label="${copy.servers.protocol} ${escapeAttribute(title)}">${node.variants.map((variant) => {
     const active = variant.id === server.id;
     return `<button class="protocol-option ${active ? "active" : ""}" role="radio" aria-checked="${active}" data-server-id="${escapeAttribute(variant.id)}">${escapeHtml(serverProtocolShortLabel(variant))}</button>`;
   }).join("")}</div>`;
 }
 
-/** A country is named in Russian; an entry that is never grouped keeps its own name. */
+/** A country follows the UI locale. An ungrouped server keeps its subscription name. */
 function countryTitle(country: CountryGroup): string {
-  return (country.countryCode ? countryName(country.countryCode) : null) ?? country.nodes[0]!.label;
-}
-
-function serverCountWord(count: number): string {
-  const tens = count % 100;
-  const ones = count % 10;
-  if (tens >= 11 && tens <= 14) return "серверов";
-  if (ones === 1) return "сервер";
-  return ones >= 2 && ones <= 4 ? "сервера" : "серверов";
+  return (country.countryCode ? countryName(country.countryCode, desktopLocale) : null) ?? country.nodes[0]!.label;
 }
 
 function renderStats(): string {
   if (!state) return "";
+  const stats = copy.stats;
   return `
-    <header class="page-header"><div><h1>Статистика соединения</h1><div class="subtitle">Локальные показатели текущего сеанса</div></div></header>
+    <header class="page-header"><div><h1>${stats.title}</h1><div class="subtitle">${stats.subtitle}</div></div></header>
     <div class="stats-grid">
-      ${statCard("clock", formatDuration(sessionSeconds()), "Длительность", true)}
-      ${statCard("download", formatBytes(state.downloadBytes), "Загружено", false, "data-download-bytes")}
-      ${statCard("upload", formatBytes(state.uploadBytes), "Отправлено", false, "data-upload-bytes")}
+      ${statCard("clock", formatDuration(sessionSeconds()), stats.duration, true)}
+      ${statCard("download", formatBytes(state.downloadBytes), stats.received, false, "data-download-bytes")}
+      ${statCard("upload", formatBytes(state.uploadBytes), stats.sent, false, "data-upload-bytes")}
     </div>
-    ${trafficStatsMarkup()}
-    <section class="logs card"><h2 class="card-title">Журнал диагностики</h2><div class="card-caption">Секреты и содержимое трафика не записываются</div><div class="log-view">${escapeHtml(state.logs.join("\n") || "Событий пока нет")}</div></section>`;
+    ${trafficStatsMarkup(desktopLocale)}
+    <section class="logs card"><h2 class="card-title">${stats.diagnostics}</h2><div class="card-caption">${stats.privacy}</div><div class="log-view">${escapeHtml(state.logs.join("\n") || stats.empty)}</div></section>`;
 }
 
 function renderProfile(): string {
   if (!state) return "";
+  const { profile, settings } = copy;
   const accountSection = state.account
     ? `<section class="section card">
-        <div class="account-row"><div class="avatar">${icon("profile")}</div><div><div class="account-name">${escapeHtml(state.account.userLabel)}</div><div class="account-state">Аккаунт синхронизирован</div></div></div>
-        <div class="subscription-list">${state.account.subscriptions.map(subscriptionCard).join("") || `<div class="empty">Нет активных подписок</div>`}</div>
+        <div class="account-row"><div class="avatar">${icon("profile")}</div><div><div class="account-name">${escapeHtml(state.account.userLabel)}</div><div class="account-state">${profile.accountSynced}</div></div></div>
+        <div class="subscription-list">${state.account.subscriptions.map(subscriptionCard).join("") || `<div class="empty">${profile.noSubs}</div>`}</div>
       </section>`
     : `<section class="section card">
-        <div class="account-row"><div class="avatar">${icon("profile")}</div><div><div class="account-name">Levik Account</div><div class="card-caption">Локальная сессия доступна. Данные аккаунта синхронизируются после восстановления сети.</div></div></div>
+        <div class="account-row"><div class="avatar">${icon("profile")}</div><div><div class="account-name">Levik Account</div><div class="card-caption">${profile.offline}</div></div></div>
       </section>`;
   return `
-    <header class="page-header"><div><h1>Профиль и настройки</h1><div class="subtitle">Levik Account и параметры macOS-клиента</div></div><div class="toolbar"><button class="button" id="cabinet-button">${icon("external")} Личный кабинет</button><button class="button" id="support-button">${icon("support")} Поддержка</button><button class="button danger" id="logout-button">${icon("logout")} Выйти</button></div></header>
+    <header class="page-header"><div><h1>${profile.title}</h1><div class="subtitle">${profile.subtitle}</div></div><div class="toolbar"><button class="button" id="cabinet-button">${icon("external")} ${profile.cabinet}</button><button class="button" id="support-button">${icon("support")} ${profile.support}</button><button class="button danger" id="logout-button">${icon("logout")} ${profile.signOut}</button></div></header>
     <div class="profile-grid">
       ${accountSection}
       ${renderRemoteDevices()}
@@ -531,30 +536,30 @@ function renderProfile(): string {
       ${renderServiceRoutes()}
       ${renderHomeRoad()}
       ${pairingUi.renderConnectDevice()}
-      <section class="section card"><h2 class="card-title">Настройки</h2><div class="settings-list">
-        ${selectSetting("Маршрутизация", "Как направлять системный трафик", "routing-mode", state.settings.routingMode, [["global","Весь трафик"],["bypassRu","Обход ресурсов РФ"],["blockedOnly","Только заблокированное"]])}
-        ${switchSetting("Автовосстановление", "Перезапускать туннель после сбоя", "autoReconnect", state.settings.autoReconnect)}
-        ${switchSetting("Автоподключение", "Подключаться при запуске Levik VPN", "autoConnectOnLaunch", state.settings.autoConnectOnLaunch)}
-        ${switchSetting("Kill Switch", "Не выпускать трафик мимо активного туннеля", "killSwitch", state.settings.killSwitch)}
-        ${switchSetting("Обновления при выходе", "Скачивать в фоне и устанавливать при выходе из приложения", "autoInstallUpdates", state.settings.autoInstallUpdates ?? false)}
+      <section class="section card"><h2 class="card-title">${settings.title}</h2><div class="settings-list">
+        ${selectSetting(settings.routing, settings.routingHelp, "routing-mode", state.settings.routingMode, [["global",settings.routeAll],["bypassRu",settings.routeOutside],["blockedOnly",settings.routeSelected]])}
+        ${switchSetting(settings.reconnect, settings.reconnectHelp, "autoReconnect", state.settings.autoReconnect)}
+        ${switchSetting(settings.autoConnect, settings.autoConnectHelp, "autoConnectOnLaunch", state.settings.autoConnectOnLaunch)}
+        ${switchSetting("Kill Switch", settings.killSwitchHelp, "killSwitch", state.settings.killSwitch)}
+        ${switchSetting(settings.autoUpdate, settings.autoUpdateHelp, "autoInstallUpdates", state.settings.autoInstallUpdates ?? false)}
         <details class="advanced-settings" id="advanced-settings" ${advancedSettingsOpen ? "open" : ""}>
-          <summary>Расширенные настройки сети</summary>
-        ${switchSetting("DNS over HTTPS", "Шифровать DNS-запросы", "useDoh", state.settings.useDoh)}
-        <label class="setting-row" for="dns-server"><span><span class="setting-name">DNS-сервер</span><span class="setting-help">${state.settings.useDoh ? "Для своего сервера нужен HTTPS на /dns-query" : "IPv4-адрес DNS-сервера"}</span></span><input id="dns-server" class="dns-server-input" value="${escapeAttribute(state.settings.dnsServer)}" list="dns-presets" inputmode="decimal" maxlength="15"></label>
+          <summary>${settings.advanced}</summary>
+        ${switchSetting("DNS over HTTPS", settings.dohHelp, "useDoh", state.settings.useDoh)}
+        <label class="setting-row" for="dns-server"><span><span class="setting-name">${settings.dns}</span><span class="setting-help">${state.settings.useDoh ? settings.dohServerHelp : settings.dnsServerHelp}</span></span><input id="dns-server" class="dns-server-input" value="${escapeAttribute(state.settings.dnsServer)}" list="dns-presets" inputmode="decimal" maxlength="15"></label>
         <datalist id="dns-presets"><option value="1.1.1.1">Cloudflare</option><option value="8.8.8.8">Google</option><option value="94.140.14.14">AdGuard</option><option value="9.9.9.9">Quad9</option></datalist>
-        ${switchSetting("Защита от DNS-утечек", "Блокировать DNS-запросы вне защищённого туннеля", "preventDnsLeaks", state.settings.preventDnsLeaks)}
-        ${switchSetting("Anti-DPI", "Фрагментировать TLS ClientHello для обхода фильтрации", "antiDpiEnabled", state.settings.antiDpiEnabled)}
+        ${switchSetting(settings.preventDnsLeaks, settings.preventDnsLeaksHelp, "preventDnsLeaks", state.settings.preventDnsLeaks)}
+        ${switchSetting("Anti-DPI", settings.antiDpiHelp, "antiDpiEnabled", state.settings.antiDpiEnabled)}
         </details>
-        ${selectSetting("Раздельное туннелирование", "Маршрутизация по приложениям macOS", "split-tunnel-mode", state.settings.splitTunnelMode, [["off","Выключено"],["bypass","Исключить выбранные"],["only","Только выбранные"]])}
-        ${state.settings.splitTunnelMode !== "off" ? `<div class="setting-row"><div><div class="setting-name">Приложения</div><div class="setting-help">${state.settings.splitTunnelProcesses.length ? `Выбрано: ${state.settings.splitTunnelProcesses.length}` : "Выберите процессы из запущенных приложений"}</div></div><button class="button compact" id="process-picker-button">${icon("process")} Выбрать</button></div>` : ""}
-        ${switchSetting("Запуск с macOS", "Открывать Levik VPN после входа", "launchAtLogin", state.settings.launchAtLogin)}
-        ${switchSetting("Закрытие в трей", "Кнопка закрытия скрывает приложение", "closeToTray", state.settings.closeToTray)}
-        ${switchSetting("Синхронизация настроек", syncHelp(), "syncSettings", state.settings.syncSettings)}
-        ${switchSetting("Показывать статус «в сети»", "На странице устройств и в других ваших приложениях: открыт ли Levik VPN и включён ли VPN. Без IP-адресов и истории", "sharePresence", state.settings.sharePresence)}
-        ${switchSetting("Засыпать дома", "Когда домашнюю сеть защищает роутер Levik Home с включённым VPN, Levik VPN отключается и подключается снова, как только вы уходите", "sleepAtHome", state.settings.sleepAtHome)}
-        ${switchSetting("Значок в строке меню", "Показывать значок состояния Levik VPN", "showTrayIcon", state.settings.showTrayIcon)}
-        ${switchSetting("Статистика качества подключения", "Анонимно сообщать об обрывах и ошибках подключения. Без IP-адресов, сайтов и данных аккаунта", "connectionTelemetry", state.settings.connectionTelemetry)}
-        ${selectSetting("Оформление", "Единый стиль Levik VPN", "theme", state.settings.theme, [["system","Системная"],["dark","Тёмная"],["light","Светлая"],["amoled","AMOLED"]])}
+        ${selectSetting(settings.splitTunnel, settings.splitTunnelHelp, "split-tunnel-mode", state.settings.splitTunnelMode, [["off",settings.splitOff],["bypass",settings.splitBypass],["only",settings.splitOnly]])}
+        ${state.settings.splitTunnelMode !== "off" ? `<div class="setting-row"><div><div class="setting-name">${settings.apps}</div><div class="setting-help">${state.settings.splitTunnelProcesses.length ? `${settings.selected} ${state.settings.splitTunnelProcesses.length}` : settings.chooseAppsHint}</div></div><button class="button compact" id="process-picker-button">${icon("process")} ${settings.choose}</button></div>` : ""}
+        ${switchSetting(settings.launchAtLogin, settings.launchAtLoginHelp, "launchAtLogin", state.settings.launchAtLogin)}
+        ${switchSetting(settings.closeToTray, settings.closeToTrayHelp, "closeToTray", state.settings.closeToTray)}
+        ${switchSetting(settings.sync, syncHelp(), "syncSettings", state.settings.syncSettings)}
+        ${switchSetting(settings.presence, settings.presenceHelp, "sharePresence", state.settings.sharePresence)}
+        ${switchSetting(settings.sleepAtHome, settings.sleepAtHomeHelp, "sleepAtHome", state.settings.sleepAtHome)}
+        ${switchSetting(settings.trayIcon, settings.trayIconHelp, "showTrayIcon", state.settings.showTrayIcon)}
+        ${switchSetting(settings.telemetry, settings.telemetryHelp, "connectionTelemetry", state.settings.connectionTelemetry)}
+        ${selectSetting(settings.theme, settings.themeHelp, "theme", state.settings.theme, [["system",settings.themeSystem],["dark",settings.themeDark],["light",settings.themeLight],["amoled","AMOLED"]])}
         ${updateSetting()}
       </div></section>
     </div>`;
@@ -563,9 +568,9 @@ function renderProfile(): string {
 const TELEMETRY_DETAILS_URL = "https://leviknet.org/legal/privacy#connection-telemetry";
 
 function syncHelp(): string {
-  const base = "Маршрутизация, Kill Switch, DoH и Anti-DPI общие для ваших приложений Levik VPN";
+  const base = copy.settings.syncHelp;
   const syncedAt = state?.settings.syncSettings ? state.settingsSyncedAt : null;
-  return syncedAt ? `${base}. Синхронизировано в ${new Date(syncedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}` : base;
+  return syncedAt ? `${base}. ${copy.settings.syncedAt} ${new Date(syncedAt).toLocaleTimeString(desktopLocale, { hour: "2-digit", minute: "2-digit" })}` : base;
 }
 
 let advancedSettingsOpen = false;
@@ -615,16 +620,17 @@ function renderTelemetryNotice(): string {
 }
 
 function subscriptionCard(subscription: NonNullable<AppSnapshot["account"]>["subscriptions"][number]): string {
+  const profile = copy.profile;
   const selected = state?.selectedSubscriptionId === subscription.uuid;
   const limit = subscription.traffic.limitBytes;
   const percent = limit > 0 ? Math.min(100, Math.round(subscription.traffic.usedBytes / limit * 100)) : 0;
-  return `<div class="subscription-wrap"><button class="subscription ${selected ? "selected" : ""}" data-subscription-id="${escapeAttribute(subscription.uuid)}"><span class="subscription-head"><span class="subscription-title">${escapeHtml(subscription.title)}</span><span class="badge">${escapeHtml(subscription.status)}</span></span><span class="progress" role="progressbar" aria-label="Использовано трафика" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span class="progress-fill ${subscription.traffic.usedBytes > 0 ? "has-usage" : ""}" data-progress="${percent}"></span></span><span class="subscription-meta"><span>${formatBytes(subscription.traffic.usedBytes)} из ${limit > 0 ? formatBytes(limit) : "∞"}</span><span>${subscription.devices.used}/${subscription.devices.limit} устройств</span></span></button><div class="subscription-actions"><button class="button compact" data-devices-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("devices")} Устройства</button>${subscription.shield.supported ? `<button class="button compact" data-shield-subscription-id="${escapeAttribute(subscription.uuid)}" data-shield-enabled="${subscription.shield.enabled}">${icon("shield")} Shield: ${subscription.shield.enabled ? "вкл." : "выкл."}</button>` : ""}${subscription.actions.renew ? `<button class="button compact" data-renew-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("renew")} Продлить</button>` : ""}</div></div>`;
+  return `<div class="subscription-wrap"><button class="subscription ${selected ? "selected" : ""}" data-subscription-id="${escapeAttribute(subscription.uuid)}"><span class="subscription-head"><span class="subscription-title">${escapeHtml(subscription.title)}</span><span class="badge">${escapeHtml(subscription.status)}</span></span><span class="progress" role="progressbar" aria-label="${profile.usedTraffic}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span class="progress-fill ${subscription.traffic.usedBytes > 0 ? "has-usage" : ""}" data-progress="${percent}"></span></span><span class="subscription-meta"><span>${formatBytes(subscription.traffic.usedBytes)} ${profile.of} ${limit > 0 ? formatBytes(limit) : "∞"}</span><span>${subscription.devices.used}/${subscription.devices.limit} ${profile.devicesCount}</span></span></button><div class="subscription-actions"><button class="button compact" data-devices-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("devices")} ${profile.devices}</button>${subscription.shield.supported ? `<button class="button compact" data-shield-subscription-id="${escapeAttribute(subscription.uuid)}" data-shield-enabled="${subscription.shield.enabled}">${icon("shield")} Shield: ${subscription.shield.enabled ? profile.shieldOn : profile.shieldOff}</button>` : ""}${subscription.actions.renew ? `<button class="button compact" data-renew-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("renew")} ${profile.renew}</button>` : ""}</div></div>`;
 }
 
 // Guest mode lives in Profile; the login screen keeps its own entry for people without a subscription.
 function renderGuestEntry(): string {
   if (!state) return "";
-  return `<section class="section card" aria-labelledby="guest-entry-title"><div class="section-head"><div><h2 class="card-title" id="guest-entry-title">Интернет от телефона</h2><div class="card-caption">Подключитесь к раздаче Android-телефона с Levik VPN по приглашению владельца. Своя подписка не нужна.</div></div><button class="button" id="guest-open" ${state.busy ? "disabled" : ""}>Открыть</button></div></section>`;
+  return `<section class="section card" aria-labelledby="guest-entry-title"><div class="section-head"><div><h2 class="card-title" id="guest-entry-title">${copy.profile.guest}</h2><div class="card-caption">${copy.profile.guestHint}</div></div><button class="button" id="guest-open" ${state.busy ? "disabled" : ""}>${copy.profile.open}</button></div></section>`;
 }
 
 function renderRemoteDevices(): string {
@@ -632,11 +638,11 @@ function renderRemoteDevices(): string {
   const remote = state.remote;
   const others = remote.devices.filter((device) => !device.current);
   const list = remote.loadedAt === null
-    ? `<div class="empty">${remoteLoading ? `<span class="spinner"></span> Загружаем устройства…` : "Не удалось загрузить устройства"}</div>`
+    ? `<div class="empty">${remoteLoading ? `<span class="spinner"></span> ${features.device.loading}` : features.remote.error}</div>`
     : others.length
       ? `<div class="device-list remote-devices">${others.map(remoteDeviceRow).join("")}</div>`
-      : `<div class="empty">Других устройств с Levik VPN пока нет</div>`;
-  return `<section class="section card" aria-labelledby="remote-devices-title"><div class="section-head"><div><h2 class="card-title" id="remote-devices-title">Мои устройства</h2><div class="card-caption">Пульт помогает другому вашему устройству: подключить VPN, выбрать сервер или собрать диагностику.</div></div><button class="button icon-button" id="remote-refresh-button" aria-label="Обновить список устройств" ${remoteLoading ? "disabled" : ""}>${icon("refresh")}</button></div>${list}</section>`;
+      : `<div class="empty">${features.device.empty}</div>`;
+  return `<section class="section card" aria-labelledby="remote-devices-title"><div class="section-head"><div><h2 class="card-title" id="remote-devices-title">${features.remote.title}</h2><div class="card-caption">${features.remote.description}</div></div><button class="button icon-button" id="remote-refresh-button" aria-label="${features.remote.refresh}" ${remoteLoading ? "disabled" : ""}>${icon("refresh")}</button></div>${list}</section>`;
 }
 
 // LevikDrop, docs/levik-drop.md: the profile section; the corner card and the drop zone are in dropUi.ts.
@@ -646,17 +652,17 @@ function renderDrop(): string {
   if (!state?.account || !drop?.available) return "";
   const devices = drop.devices.length
     ? `<div class="device-list drop-devices">${drop.devices.map(dropDeviceRow).join("")}</div>`
-    : `<div class="empty">${drop.loadedAt === null ? `<span class="spinner"></span> Загружаем устройства…` : "Других устройств с Levik VPN пока нет"}</div>`;
+    : `<div class="empty">${drop.loadedAt === null ? `<span class="spinner"></span> ${features.device.loading}` : features.device.empty}</div>`;
   const quota = drop.quota
-    ? `Сегодня через сервер: ${formatDropBytes(drop.quota.usedBytes)} из ${formatDropBytes(drop.quota.limitBytes)}. По локальной сети — без лимита.`
+    ? features.drop.quota(formatDropBytes(drop.quota.usedBytes, desktopLocale), formatDropBytes(drop.quota.limitBytes, desktopLocale))
     : "";
   const transfers = drop.transfers.slice(0, 12);
-  return `<section class="section card" aria-labelledby="drop-title"><div class="section-head"><div><h2 class="card-title" id="drop-title">Передача файлов</h2><div class="card-caption">Между вашими устройствами: шифруется на устройстве и нигде не хранится. По локальной сети — без лимитов LevikDrop. Через сервер — до ${drop.limits.maxFiles} файлов и ${formatDropBytes(drop.limits.maxBytes)} за раз — выберите устройство или перетащите файлы в окно Levik VPN.</div></div><button class="button icon-button" id="drop-refresh-button" aria-label="Обновить передачу файлов">${icon("refresh")}</button></div>
+  return `<section class="section card" aria-labelledby="drop-title"><div class="section-head"><div><h2 class="card-title" id="drop-title">${features.drop.title}</h2><div class="card-caption">${features.drop.intro(drop.limits.maxFiles, formatDropBytes(drop.limits.maxBytes, desktopLocale))}</div></div><button class="button icon-button" id="drop-refresh-button" aria-label="${features.drop.refresh}">${icon("refresh")}</button></div>
     ${devices}
-    <div class="settings-list"><div class="setting-row"><div><div class="setting-name">Папка для полученных файлов</div><div class="setting-help drop-folder">${escapeHtml(drop.folder)}</div></div><button class="button compact" id="drop-folder-button">${icon("browse")} Изменить</button></div></div>
+    <div class="settings-list"><div class="setting-row"><div><div class="setting-name">${features.drop.folder}</div><div class="setting-help drop-folder">${escapeHtml(drop.folder)}</div></div><button class="button compact" id="drop-folder-button">${icon("browse")} ${features.drop.change}</button></div></div>
     ${quota ? `<p class="card-caption">${escapeHtml(quota)}</p>` : ""}
     ${drop.error ? `<p class="card-caption drop-error" role="status">${escapeHtml(drop.error)}</p>` : ""}
-    ${transfers.length ? `<h3 class="drop-subtitle">Передачи за 7 дней</h3><div class="drop-transfers">${transfers.map(dropTransferRow).join("")}</div>` : ""}
+    ${transfers.length ? `<h3 class="drop-subtitle">${features.drop.history}</h3><div class="drop-transfers">${transfers.map(dropTransferRow).join("")}</div>` : ""}
   </section>`;
 }
 
@@ -664,31 +670,31 @@ function dropDeviceRow(device: DropDevice): string {
   const busy = false; // Relay concurrency is checked after route discovery.
   const disabled = !device.ready || busy || dropSendingTo !== null;
   const online = device.ready && device.supported;
-  return `<div class="device-row drop-device"><span class="process-icon">${icon("devices")}<span class="drop-presence ${online ? "online" : ""}" aria-hidden="true"></span></span><span class="process-copy"><span class="process-name">${escapeHtml(device.name)}</span><span class="process-path">${REMOTE_PLATFORM_LABELS[device.platform]} · <span class="presence ${device.ready ? "online" : ""}">${escapeHtml(dropDeviceStatus(device, busy))}</span></span></span><button class="button compact" data-drop-send="${escapeAttribute(device.deviceId)}" aria-label="Отправить файлы на ${escapeAttribute(device.name)}" ${disabled ? "disabled" : ""}>${dropSendingTo === device.deviceId ? `<span class="spinner"></span>` : icon("upload")} Отправить файлы</button></div>`;
+  return `<div class="device-row drop-device"><span class="process-icon">${icon("devices")}<span class="drop-presence ${online ? "online" : ""}" aria-hidden="true"></span></span><span class="process-copy"><span class="process-name">${escapeHtml(device.name)}</span><span class="process-path">${REMOTE_PLATFORM_LABELS[device.platform]} · <span class="presence ${device.ready ? "online" : ""}">${escapeHtml(dropDeviceStatus(device, busy, desktopLocale))}</span></span></span><button class="button compact" data-drop-send="${escapeAttribute(device.deviceId)}" aria-label="${features.drop.sendTo} ${escapeAttribute(device.name)}" ${disabled ? "disabled" : ""}>${dropSendingTo === device.deviceId ? `<span class="spinner"></span>` : icon("upload")} ${features.drop.send}</button></div>`;
 }
 
 function dropTransferRow(transfer: DropTransfer): string {
   const open = isOpenDropState(transfer.state);
   const busy = dropBusy.has(transfer.id);
-  const title = transfer.role === "sender" ? `На «${transfer.peerName}»` : `С «${transfer.peerName}»`;
+  const title = transfer.role === "sender" ? features.drop.to(transfer.peerName) : features.drop.from(transfer.peerName);
   const verification = open && transfer.verificationCode && !transfer.prompt
-    ? `<div class="drop-code" aria-label="Код сверки ${escapeAttribute(transfer.verificationCode)}">${escapeHtml(transfer.verificationCode)}</div><p class="card-caption">Если на другом устройстве просят сверить код, сравните его с этим.</p>` : "";
+    ? `<div class="drop-code" aria-label="${features.drop.verificationCode} ${escapeAttribute(transfer.verificationCode)}">${escapeHtml(transfer.verificationCode)}</div><p class="card-caption">${features.drop.verificationHint}</p>` : "";
   const buttons: string[] = [];
-  if (transfer.prompt) buttons.push(`<button class="button compact primary" data-drop-prompt="${escapeAttribute(transfer.id)}">${transfer.prompt.kind === "offer" ? "Принять или отклонить" : "Сверить код"}</button>`);
-  if (transfer.state === "active") buttons.push(dropControlButton(transfer, "pause", "Пауза", busy));
+  if (transfer.prompt) buttons.push(`<button class="button compact primary" data-drop-prompt="${escapeAttribute(transfer.id)}">${transfer.prompt.kind === "offer" ? features.drop.acceptOrDecline : features.drop.verify}</button>`);
+  if (transfer.state === "active") buttons.push(dropControlButton(transfer, "pause", features.drop.pause, busy));
   if (transfer.state === "paused") {
-    buttons.push(dropControlButton(transfer, "resume", transfer.route === "lan" ? "Повторить по локальной сети" : transfer.reason === "lan" ? "Повторить проверку" : "Продолжить", busy));
-    if (transfer.route && transfer.route !== "relay" && transfer.totalBytes <= 2 * 1024 ** 3 && transfer.fileCount <= 20) buttons.push(dropControlButton(transfer, "relay", "Продолжить через сервер", busy));
+    buttons.push(dropControlButton(transfer, "resume", transfer.route === "lan" ? features.drop.retryLAN : transfer.reason === "lan" ? features.drop.retryCheck : features.drop.resume, busy));
+    if (transfer.route && transfer.route !== "relay" && transfer.totalBytes <= 2 * 1024 ** 3 && transfer.fileCount <= 20) buttons.push(dropControlButton(transfer, "relay", features.drop.relay, busy));
   }
-  if (open) buttons.push(dropControlButton(transfer, "cancel", "Отменить", busy));
-  if (transfer.saved) buttons.push(`<button class="button compact" data-drop-show="${escapeAttribute(transfer.id)}">${icon("browse")} Показать в папке</button>`);
+  if (open) buttons.push(dropControlButton(transfer, "cancel", features.drop.cancel, busy));
+  if (transfer.saved) buttons.push(`<button class="button compact" data-drop-show="${escapeAttribute(transfer.id)}">${icon("browse")} ${features.drop.showFiles}</button>`);
   const progress = open || transfer.state === "done"
-    ? `<span class="progress" role="progressbar" aria-label="Передано" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${dropPercent(transfer)}"><span class="progress-fill" data-drop-progress="${escapeAttribute(transfer.id)}" data-progress="${dropPercent(transfer)}"></span></span><span class="process-path" data-drop-amount="${escapeAttribute(transfer.id)}">${escapeHtml(dropAmountText(transfer))}</span>`
+    ? `<span class="progress" role="progressbar" aria-label="${features.drop.progress}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${dropPercent(transfer)}"><span class="progress-fill" data-drop-progress="${escapeAttribute(transfer.id)}" data-progress="${dropPercent(transfer)}"></span></span><span class="process-path" data-drop-amount="${escapeAttribute(transfer.id)}">${escapeHtml(dropAmountText(transfer, desktopLocale))}</span>`
     : "";
   const tone = transfer.state === "done" ? "is-done" : transfer.state === "failed" || transfer.state === "expired" ? "is-failed" : open ? `is-${transfer.state}` : "is-ended";
-  return `<div class="drop-transfer card-flat ${tone}"><div class="drop-transfer-head"><span class="process-icon">${icon(transfer.state === "done" ? "check" : transfer.role === "sender" ? "upload" : "download")}</span><span class="process-copy"><span class="process-name">${escapeHtml(title)}</span><span class="process-path">${escapeHtml(dropFilesText(transfer))}</span></span></div>
+  return `<div class="drop-transfer card-flat ${tone}"><div class="drop-transfer-head"><span class="process-icon">${icon(transfer.state === "done" ? "check" : transfer.role === "sender" ? "upload" : "download")}</span><span class="process-copy"><span class="process-name">${escapeHtml(title)}</span><span class="process-path">${escapeHtml(dropFilesText(transfer, desktopLocale))}</span></span></div>
     ${progress}
-    <p class="remote-status" aria-live="polite">${escapeHtml(dropStatusText(transfer))}</p>
+    <p class="remote-status" aria-live="polite">${escapeHtml(dropStatusText(transfer, desktopLocale))}</p>
     ${verification}
     ${buttons.length ? `<div class="subscription-actions">${buttons.join("")}</div>` : ""}</div>`;
 }
@@ -763,54 +769,54 @@ document.addEventListener("drop", (event) => event.preventDefault());
 
 function renderServiceRoutes(): string {
   if (!state) return "";
-  const labels = { applied: "Применено", pending: "Ожидает применения", unavailable: "Есть недоступные маршруты",
-    unsupported: "Этот способ подключения пока не поддерживается", suspended: "Не применяется в текущем способе подключения",
-    error: "Сохранены предыдущие рабочие маршруты" };
+  const labels = { applied: copy.rules.applied, pending: copy.rules.pending, unavailable: copy.rules.missing,
+    unsupported: copy.rules.unsupported, suspended: copy.rules.suspended,
+    error: copy.rules.error };
   const status = state.serviceRoutes;
   const description = status?.detail === "app_filter_unsupported"
-    ? "Для сервисных маршрутов на macOS выберите режим VPN для всех приложений: фильтр отдельных приложений здесь пока недоступен."
-    : state.serviceRouteNotice ?? (status ? labels[status.state] : "Страны для сервисов, доменные маски и быстрые настройки. Применение подтверждается отдельно на каждом устройстве.");
+    ? copy.rules.appFilterUnsupported
+    : state.serviceRouteNotice ?? (status ? labels[status.state] : copy.rules.intro);
   const details = state.serviceRouteDetails ?? [];
-  return `<section class="section card" aria-labelledby="service-routes-title"><h2 class="card-title" id="service-routes-title">Мои правила</h2>
+  return `<section class="section card" aria-labelledby="service-routes-title"><h2 class="card-title" id="service-routes-title">${copy.rules.title}</h2>
     <p class="card-caption" role="status">${escapeHtml(description)}</p>
-    ${details.slice(0, 8).map((route) => `<div class="setting-row"><div><div class="setting-name">${escapeHtml(route.label)}</div><div class="setting-help">${escapeHtml(route.state === "blocked" || route.state === "unavailable" ? "Выход недоступен; приостановлен только этот маршрут" : `${route.state === "fallback" ? "Резерв: " : ""}${route.exitName}`)}</div></div></div>`).join("")}
-    ${details.length > 8 ? `<p class="card-caption">Ещё правил: ${details.length - 8}</p>` : ""}
-    <button class="button compact" id="service-routes-button">Настроить правила и устройства</button></section>`;
+    ${details.slice(0, 8).map((route) => `<div class="setting-row"><div><div class="setting-name">${escapeHtml(route.label)}</div><div class="setting-help">${escapeHtml(route.state === "blocked" || route.state === "unavailable" ? copy.rules.unavailable : `${route.state === "fallback" ? copy.rules.fallback : ""}${route.exitName}`)}</div></div></div>`).join("")}
+    ${details.length > 8 ? `<p class="card-caption">${copy.rules.more} ${details.length - 8}</p>` : ""}
+    <button class="button compact" id="service-routes-button">${copy.rules.configure}</button></section>`;
 }
 
 /** «Дорога домой», docs/app-platform.md "Home road": this computer as the home exit. */
 function renderHomeRoad(): string {
   const road = state?.homeRoad;
   if (!state || !road || (!road.available && !road.enabled)) return "";
-  const help = road.enabled ? homeRoadStatus(road) : "Ваши устройства и семья выходят в интернет через этот компьютер — как из дома. Трафик считается по тарифу того, кто подключается";
+  const help = road.enabled ? homeRoadStatus(road) : copy.road.disabledHelp;
   const tunnelUp = state.status === "connected" || state.status === "connecting" || state.status === "reconnecting";
   const warning = road.enabled && road.mode === "direct" && state.settings.killSwitch && tunnelUp
-    ? `<span class="setting-warning">Kill Switch не выпускает трафик мимо VPN: пока VPN включён, к вам домой никто не выйдет в интернет. Выберите в кабинете «Через VPN этого компьютера» или выключите Kill Switch</span>`
+    ? `<span class="setting-warning">${copy.road.killSwitchWarning}</span>`
     : "";
-  return `<section class="section card" aria-labelledby="home-road-title"><div class="section-head"><div><h2 class="card-title" id="home-road-title">Дорога домой</h2><div class="card-caption">Компьютер должен быть включён, а Levik VPN — запущен. Кого пускать и как, выбирается в кабинете.</div></div></div>
-    <div class="settings-list"><div class="setting-row"><div><div class="setting-name">Пускать ко мне домой</div><div class="setting-help">${escapeHtml(help)}${warning}</div></div><button class="switch ${road.enabled ? "on" : ""}" role="switch" aria-checked="${road.enabled}" id="home-road-switch" aria-label="Пускать ко мне домой" ${homeRoadSaving ? "disabled" : ""}></button></div>
-    ${road.enabled ? `<div class="setting-row"><div><div class="setting-name">Кто может подключаться</div><div class="setting-help">Ваши устройства, члены семьи и режим выхода</div></div><button class="button compact" id="home-road-cabinet-button">${icon("external")} Настроить</button></div>` : ""}</div></section>`;
+  return `<section class="section card" aria-labelledby="home-road-title"><div class="section-head"><div><h2 class="card-title" id="home-road-title">${copy.road.title}</h2><div class="card-caption">${copy.road.intro}</div></div></div>
+    <div class="settings-list"><div class="setting-row"><div><div class="setting-name">${copy.road.share}</div><div class="setting-help">${escapeHtml(help)}${warning}</div></div><button class="switch ${road.enabled ? "on" : ""}" role="switch" aria-checked="${road.enabled}" id="home-road-switch" aria-label="${copy.road.share}" ${homeRoadSaving ? "disabled" : ""}></button></div>
+    ${road.enabled ? `<div class="setting-row"><div><div class="setting-name">${copy.road.access}</div><div class="setting-help">${copy.road.accessHelp}</div></div><button class="button compact" id="home-road-cabinet-button">${icon("external")} ${copy.road.configure}</button></div>` : ""}</div></section>`;
 }
 
 function homeRoadStatus(road: NonNullable<AppSnapshot["homeRoad"]>): string {
-  const way = [road.mode === "vpn" ? "через VPN этого компьютера" : "домашний интернет мимо VPN", road.lanAccess ? "с доступом к домашней сети" : ""].filter(Boolean).join(", ");
+  const way = [road.mode === "vpn" ? copy.road.vpn : copy.road.direct, road.lanAccess ? copy.road.lan : ""].filter(Boolean).join(", ");
   switch (road.status) {
-    case "online": return `Открыта: «${road.name ?? "этот компьютер"}», ${way}`;
-    case "starting": return "Запускается…";
-    case "offline": return "Нет связи с Levik, переподключаемся…";
-    case "error": return road.detail ?? "Выход не запустился";
-    case "off": return "Выключена";
+    case "online": return copy.road.online(road.name ?? copy.road.defaultName, way);
+    case "starting": return copy.road.starting;
+    case "offline": return copy.road.offline;
+    case "error": return road.detail ?? copy.road.error;
+    case "off": return copy.road.off;
   }
 }
 
 function remoteDeviceRow(device: RemoteDevice): string {
   const presence = device.online
-    ? `<span class="presence online">В сети${device.vpnConnected ? ` · VPN включён${device.country ? ` · ${escapeHtml(device.country)}` : ""}` : " · VPN выключен"}</span>`
-    : `<span class="presence">Не в сети</span>`;
-  const meta = [REMOTE_PLATFORM_LABELS[device.platform], device.appVersion ? `версия ${escapeHtml(device.appVersion)}` : ""].filter(Boolean).join(" · ");
+    ? `<span class="presence online">${features.remote.online}${device.vpnConnected ? ` · ${features.remote.vpnOn}${device.country ? ` · ${escapeHtml(device.country)}` : ""}` : " · " + features.remote.vpnOff}</span>`
+    : `<span class="presence">${features.remote.offline}</span>`;
+  const meta = [REMOTE_PLATFORM_LABELS[device.platform], device.appVersion ? `${features.remote.version} ${escapeHtml(device.appVersion)}` : ""].filter(Boolean).join(" · ");
   const action = device.remote
-    ? `<button class="button compact" data-remote-device-id="${escapeAttribute(device.deviceId)}" aria-label="Пульт: ${escapeAttribute(device.name)}">${icon("remote")} Пульт</button>`
-    : `<span class="remote-unavailable">Обновите приложение для пульта</span>`;
+    ? `<button class="button compact" data-remote-device-id="${escapeAttribute(device.deviceId)}" aria-label="${features.remote.control}: ${escapeAttribute(device.name)}">${icon("remote")} ${features.remote.control}</button>`
+    : `<span class="remote-unavailable">${features.remote.controlUnavailable}</span>`;
   return `<div class="device-row"><span class="process-icon">${icon("devices")}</span><span class="process-copy"><span class="process-name">${escapeHtml(device.name)}</span><span class="process-path">${meta} · ${presence}</span></span>${action}</div>`;
 }
 
@@ -825,13 +831,13 @@ function renderRemoteDialog(deviceId: string): string {
   const command = latestRemoteCommand(deviceId);
   const waiting = command !== undefined && !isFinalState(command.state);
   const note = command && state?.remote.notes[command.id];
-  const buttons = REMOTE_COMMANDS.map((id) => `<button class="button remote-command" data-remote-command="${id}" ${remoteSending !== null || waiting ? "disabled" : ""}>${icon(REMOTE_COMMAND_ICONS[id])} ${remoteSending === id ? "Отправляем…" : REMOTE_COMMAND_LABELS[id]}</button>`).join("");
-  const status = command ? `${escapeHtml(REMOTE_COMMAND_LABELS[command.command])}: ${escapeHtml(remoteStatusText(command, device))}` : escapeHtml(remoteIdleHint(device));
+  const buttons = REMOTE_COMMANDS.map((id) => `<button class="button remote-command" data-remote-command="${id}" ${remoteSending !== null || waiting ? "disabled" : ""}>${icon(REMOTE_COMMAND_ICONS[id])} ${remoteSending === id ? features.remote.sending : remoteCommandLabel(id, desktopLocale)}</button>`).join("");
+  const status = command ? `${escapeHtml(remoteCommandLabel(command.command, desktopLocale))}: ${escapeHtml(remoteStatusText(command, device, desktopLocale))}` : escapeHtml(remoteIdleHint(device, desktopLocale));
   return `<div class="dialog-backdrop" id="remote-dialog-backdrop"><section class="process-dialog remote-dialog card" role="dialog" aria-modal="true" aria-labelledby="remote-dialog-title" aria-describedby="remote-dialog-status">
-    <header class="dialog-header"><div><h2 id="remote-dialog-title">Пульт: ${escapeHtml(device.name)}</h2><p>${REMOTE_PLATFORM_LABELS[device.platform]} · ${device.online ? (device.vpnConnected ? "VPN включён" : "в сети, VPN выключен") : "не в сети"}</p></div><button class="button icon-button" id="close-remote-dialog" aria-label="Закрыть">${icon("close")}</button></header>
+    <header class="dialog-header"><div><h2 id="remote-dialog-title">${features.remote.control}: ${escapeHtml(device.name)}</h2><p>${REMOTE_PLATFORM_LABELS[device.platform]} · ${device.online ? (device.vpnConnected ? features.remote.vpnOn : features.remote.onlineVpnOff) : features.remote.offlineLower}</p></div><button class="button icon-button" id="close-remote-dialog" aria-label="${copy.settings.close}">${icon("close")}</button></header>
     <div class="remote-commands">${buttons}</div>
     <p class="remote-status" id="remote-dialog-status" aria-live="polite">${waiting ? `<span class="spinner"></span> ` : ""}${status}</p>
-    <footer class="dialog-actions"><span class="dialog-spacer"></span>${note ? `<button class="button primary" data-remote-note="${escapeAttribute(command.id)}">${icon("external")} Открыть диагностику</button>` : ""}<button class="button" id="close-remote-dialog-footer">Закрыть</button></footer>
+    <footer class="dialog-actions"><span class="dialog-spacer"></span>${note ? `<button class="button primary" data-remote-note="${escapeAttribute(command.id)}">${icon("external")} ${features.remote.diagnostics}</button>` : ""}<button class="button" id="close-remote-dialog-footer">${copy.settings.close}</button></footer>
   </section></div>`;
 }
 
@@ -915,7 +921,7 @@ function bindRemoteDialog(): void {
     const commandId = button.dataset.remoteNote;
     if (commandId) void run(async () => {
       await window.levik.openRemoteNote(commandId);
-      showToast("Ссылка на диагностику скопирована");
+      showToast(features.remote.linkCopied);
     });
   }));
   listen(document.getElementById("close-remote-dialog"), "click", closeRemoteDialog);
@@ -928,21 +934,23 @@ function bindRemoteDialog(): void {
 function updateSetting(): string {
   if (!state) return "";
   const update = state.update;
+  const settings = copy.settings;
   const canInstall = update.status === "downloaded";
   const canDownload = update.status === "available";
   const disabled = ["checking", "downloading", "installing"].includes(update.status);
-  const label = canInstall ? "Установить" : canDownload ? "Скачать" : update.status === "downloading" ? `${update.progress ?? 0}%` : update.status === "installing" ? "Установка…" : "Проверить";
-  return `<div class="setting-row"><div><div class="setting-name">Обновление приложения</div><div class="setting-help">${escapeHtml(update.message ?? `Текущая версия ${state.appVersion}`)}</div></div><button class="button compact" id="update-button" ${disabled ? "disabled" : ""}>${icon(canInstall ? "install" : "update")} ${label}</button></div>`;
+  const label = canInstall ? settings.install : canDownload ? settings.download : update.status === "downloading" ? `${update.progress ?? 0}%` : update.status === "installing" ? settings.installing : settings.check;
+  return `<div class="setting-row"><div><div class="setting-name">${settings.updates}</div><div class="setting-help">${escapeHtml(update.message ?? `${settings.currentVersion} ${state.appVersion}`)}</div></div><button class="button compact" id="update-button" ${disabled ? "disabled" : ""}>${icon(canInstall ? "install" : "update")} ${label}</button></div>`;
 }
 
 function renderProcessDialog(): string {
   const selected = pendingProcesses;
+  const settings = copy.settings;
   return `<div class="dialog-backdrop" id="process-dialog-backdrop">
     <section class="process-dialog card" role="dialog" aria-modal="true" aria-labelledby="process-dialog-title">
-      <header class="dialog-header"><div><h2 id="process-dialog-title">Приложения macOS</h2><p>Выберите процессы для правила раздельного туннелирования.</p></div><button class="button icon-button" id="close-process-dialog" aria-label="Закрыть">${icon("close")}</button></header>
-      <label class="process-search"><span>${icon("search")}</span><input id="process-search-input" type="search" placeholder="Поиск по названию или пути" autocomplete="off" value="${escapeAttribute(processSearchQuery)}" ${processDialogLoading ? "disabled" : ""} /></label>
-      ${processDialogLoading ? `<div class="dialog-loading"><span class="spinner"></span> Получаем список процессов…</div>` : processList.length ? `<div class="process-list">${processList.map((item) => `<button class="process-row ${selected.has(item.path ?? item.name) ? "selected" : ""}" data-process-name="${escapeAttribute(item.path ?? item.name)}" data-process-filter="${escapeAttribute(`${item.name} ${item.path ?? ""}`.toLocaleLowerCase("ru"))}" aria-pressed="${selected.has(item.path ?? item.name)}"><span class="process-icon">${icon("process")}</span><span class="process-copy"><span class="process-name">${escapeHtml(item.name)}</span><span class="process-path">${escapeHtml(item.path ?? "Процесс сейчас не запущен")}</span></span><span class="process-check">${selected.has(item.path ?? item.name) ? icon("check") : ""}</span></button>`).join("")}</div>` : `<div class="empty">Запущенные процессы не найдены</div>`}
-      <footer class="dialog-actions"><button class="button" id="browse-executable-button">${icon("browse")} Обзор…</button><span class="dialog-spacer"></span><button class="button" id="cancel-process-dialog">Отмена</button><button class="button primary" id="save-process-dialog" ${processDialogLoading ? "disabled" : ""}>${icon("save")} Сохранить выбор</button></footer>
+      <header class="dialog-header"><div><h2 id="process-dialog-title">${settings.processTitle}</h2><p>${settings.processHelp}</p></div><button class="button icon-button" id="close-process-dialog" aria-label="${settings.close}">${icon("close")}</button></header>
+      <label class="process-search"><span>${icon("search")}</span><input id="process-search-input" type="search" placeholder="${settings.processSearchHint}" autocomplete="off" value="${escapeAttribute(processSearchQuery)}" ${processDialogLoading ? "disabled" : ""} /></label>
+      ${processDialogLoading ? `<div class="dialog-loading"><span class="spinner"></span> ${settings.processLoading}</div>` : processList.length ? `<div class="process-list">${processList.map((item) => `<button class="process-row ${selected.has(item.path ?? item.name) ? "selected" : ""}" data-process-name="${escapeAttribute(item.path ?? item.name)}" data-process-filter="${escapeAttribute(`${item.name} ${item.path ?? ""}`.toLocaleLowerCase("ru"))}" aria-pressed="${selected.has(item.path ?? item.name)}"><span class="process-icon">${icon("process")}</span><span class="process-copy"><span class="process-name">${escapeHtml(item.name)}</span><span class="process-path">${escapeHtml(item.path ?? settings.processStatus.idle)}</span></span><span class="process-check">${selected.has(item.path ?? item.name) ? icon("check") : ""}</span></button>`).join("")}</div>` : `<div class="empty">${settings.emptyProcesses}</div>`}
+      <footer class="dialog-actions"><button class="button" id="browse-executable-button">${icon("browse")} ${settings.browse}</button><span class="dialog-spacer"></span><button class="button" id="cancel-process-dialog">${copy.login.cancel}</button><button class="button primary" id="save-process-dialog" ${processDialogLoading ? "disabled" : ""}>${icon("save")} ${settings.save}</button></footer>
     </section>
   </div>`;
 }
@@ -953,20 +961,22 @@ function renderDevicesDialog(subscriptionId: string): string {
     devicesSubscriptionId = null;
     return "";
   }
-  return `<div class="dialog-backdrop" id="devices-dialog-backdrop"><section class="process-dialog card" role="dialog" aria-modal="true" aria-labelledby="devices-dialog-title"><header class="dialog-header"><div><h2 id="devices-dialog-title">Подключённые устройства</h2><p>Занято слотов: ${subscription.devices.used} из ${subscription.devices.limit}</p></div><button class="button icon-button" id="close-devices-dialog" aria-label="Закрыть">${icon("close")}</button></header><div class="device-list">${subscription.devices.items.length ? subscription.devices.items.map((device) => `<div class="device-row"><span class="process-icon">${icon("devices")}</span><span class="process-copy"><span class="process-name">${escapeHtml(device.label)}</span><span class="process-path">${escapeHtml(device.id)}</span></span>${subscription.actions.revokeDevice ? `<button class="button compact danger" data-revoke-device-id="${escapeAttribute(device.id)}" data-revoke-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("unlink")} Отвязать</button>` : ""}</div>`).join("") : `<div class="empty">Активных устройств нет</div>`}</div><footer class="dialog-actions"><button class="button" id="close-devices-dialog-footer">Закрыть</button></footer></section></div>`;
+  const profile = copy.profile;
+  return `<div class="dialog-backdrop" id="devices-dialog-backdrop"><section class="process-dialog card" role="dialog" aria-modal="true" aria-labelledby="devices-dialog-title"><header class="dialog-header"><div><h2 id="devices-dialog-title">${profile.devicesTitle}</h2><p>${profile.slotsUsed} ${subscription.devices.used} ${profile.of} ${subscription.devices.limit}</p></div><button class="button icon-button" id="close-devices-dialog" aria-label="${copy.settings.close}">${icon("close")}</button></header><div class="device-list">${subscription.devices.items.length ? subscription.devices.items.map((device) => `<div class="device-row"><span class="process-icon">${icon("devices")}</span><span class="process-copy"><span class="process-name">${escapeHtml(device.label)}</span><span class="process-path">${escapeHtml(device.id)}</span></span>${subscription.actions.revokeDevice ? `<button class="button compact danger" data-revoke-device-id="${escapeAttribute(device.id)}" data-revoke-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("unlink")} ${profile.unlink}</button>` : ""}</div>`).join("") : `<div class="empty">${profile.noDevices}</div>`}</div><footer class="dialog-actions"><button class="button" id="close-devices-dialog-footer">${copy.settings.close}</button></footer></section></div>`;
 }
 
 /** The number of a sign-in in progress and the ways to approve it. */
 function renderLoginMatch(): string {
   if (!authorizationMatch) return "";
+  const login = copy.login;
   const hint = approvalRequested
-    ? "Откройте Levik VPN на телефоне или другом компьютере: там уже ждёт запрос. Выберите это число."
-    : "Подтвердите вход в браузере, в Telegram или в Levik VPN на другом устройстве и выберите это число.";
+    ? login.matchAppHint
+    : login.matchHint;
   return `<div class="login-match" aria-live="polite">
-    <span class="login-match-label">Число для подтверждения</span>
-    <div class="login-match-number" aria-label="Число ${authorizationMatch}">${authorizationMatch}</div>
+    <span class="login-match-label">${login.matchLabel}</span>
+    <div class="login-match-number" aria-label="${login.numberLabel} ${authorizationMatch}">${authorizationMatch}</div>
     <p class="login-match-hint">${hint}</p>
-    ${authorizationTelegramUri ? `<button class="button compact login-secondary" id="telegram-login-button">${icon("external")} Подтвердить в Telegram</button>` : ""}
+    ${authorizationTelegramUri ? `<button class="button compact login-secondary" id="telegram-login-button">${icon("external")} ${login.confirmTelegram}</button>` : ""}
   </div>`;
 }
 
@@ -978,12 +988,13 @@ function visibleApproval(): PendingApproval | null {
 function renderApprovalDialog(): string {
   const approval = visibleApproval();
   if (!approval) return "";
-  const numbers = approval.choices.map((choice) => `<button class="button approval-number" data-approval-number="${choice}" ${answeringApproval ? "disabled" : ""} aria-label="Число ${choice}">${choice}</button>`).join("");
+  const login = copy.login;
+  const numbers = approval.choices.map((choice) => `<button class="button approval-number" data-approval-number="${choice}" ${answeringApproval ? "disabled" : ""} aria-label="${login.numberLabel} ${choice}">${choice}</button>`).join("");
   return `<div class="dialog-backdrop"><section class="process-dialog approval-dialog card" role="alertdialog" aria-modal="true" aria-labelledby="approval-title" aria-describedby="approval-text" data-approval-id="${escapeAttribute(approval.id)}">
-    <header class="dialog-header"><div><h2 id="approval-title">Вход на новом устройстве</h2><p>${escapeHtml(approval.platformLabel)} · ${escapeHtml(approval.deviceName)}</p></div></header>
-    <p class="approval-text" id="approval-text">Выберите число, которое сейчас показано на этом устройстве. Если вход начинали не вы, нажмите «Это не я» — устройство не получит доступ.</p>
+    <header class="dialog-header"><div><h2 id="approval-title">${login.newDevice}</h2><p>${escapeHtml(approval.platformLabel)} · ${escapeHtml(approval.deviceName)}</p></div></header>
+    <p class="approval-text" id="approval-text">${login.approvalHint}</p>
     <div class="approval-numbers">${numbers}</div>
-    <footer class="dialog-actions"><button class="button" id="approval-later" ${answeringApproval ? "disabled" : ""}>Позже</button><span class="dialog-spacer"></span><button class="button danger" id="approval-decline" ${answeringApproval ? "disabled" : ""}>Это не я</button></footer>
+    <footer class="dialog-actions"><button class="button" id="approval-later" ${answeringApproval ? "disabled" : ""}>${login.later}</button><span class="dialog-spacer"></span><button class="button danger" id="approval-decline" ${answeringApproval ? "disabled" : ""}>${login.reject}</button></footer>
   </section></div>`;
 }
 
@@ -993,7 +1004,7 @@ async function answerApproval(id: string, number: number | null): Promise<void> 
   try {
     const result = await window.levik.answerApproval(id, number);
     hiddenApprovals.add(id);
-    showToast(result === "approved" ? "Вход подтверждён" : "Вход отменён: устройство не получит доступ");
+    showToast(result === "approved" ? copy.login.approved : copy.login.rejected);
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
   } finally {
@@ -1018,32 +1029,32 @@ function bindApprovalDialog(): void {
 
 function renderSupportDialog(dialog: { creating: boolean; url: string | null }): string {
   const content = dialog.url
-    ? `<p class="support-dialog-text">Ссылка скопирована. Вставьте её в чат поддержки и опишите, что произошло. Открыть отчёт можно один раз в течение 7 дней.</p>
-      <label class="support-link-label" for="support-link">Ссылка на отчёт</label>
-      <div class="support-link-row"><input class="support-link" id="support-link" type="text" readonly value="${escapeAttribute(dialog.url)}" /><button class="button" id="copy-support-link">${icon("check")} Скопировать</button></div>`
-    : `<p class="support-dialog-text">Отчёт поможет быстрее разобраться с подключением. В него войдут версии приложения и macOS, состояние подключения, выбранный сервер, настройки и последние записи журнала. IP-адреса, посещённые сайты и данные аккаунта в журнале скрыты.</p>
-      <p class="support-dialog-text">Отчёт шифруется на этом компьютере, а ключ остаётся только в ссылке. Прочитать отчёт сможет тот, кому вы её отправите.</p>`;
+    ? `<p class="support-dialog-text">${copy.support.copied}</p>
+      <label class="support-link-label" for="support-link">${copy.support.link}</label>
+      <div class="support-link-row"><input class="support-link" id="support-link" type="text" readonly value="${escapeAttribute(dialog.url)}" /><button class="button" id="copy-support-link">${icon("check")} ${copy.support.copy}</button></div>`
+    : `<p class="support-dialog-text">${copy.support.contents}</p>
+      <p class="support-dialog-text">${copy.support.privacy}</p>`;
   const subscription = state?.account?.subscriptions.find((item) => item.uuid === state?.selectedSubscriptionId);
   const expired = subscription?.expireAt && Date.parse(subscription.expireAt) <= Date.now();
   const full = subscription && subscription.devices.limit > 0 && subscription.devices.used >= subscription.devices.limit;
   const shortcuts = dialog.url || (!expired && !full) ? "" : `<div class="toolbar">
-    ${full ? `<button class="button compact" id="diagnosis-devices">Освободить слот</button>` : ""}
-    ${expired && subscription?.actions.renew ? `<button class="button compact" id="diagnosis-renew">Продлить подписку</button>` : ""}
+    ${full ? `<button class="button compact" id="diagnosis-devices">${copy.support.freeSlot}</button>` : ""}
+    ${expired && subscription?.actions.renew ? `<button class="button compact" id="diagnosis-renew">${copy.support.renew}</button>` : ""}
   </div>`;
   const check = dialog.url ? "" : renderDiagnosis() + shortcuts;
   const actions = dialog.url
-    ? `<span class="dialog-spacer"></span><button class="button" id="close-support-dialog-footer">Закрыть</button><button class="button primary" id="open-support-chat">${icon("external")} Открыть чат поддержки</button>`
-    : `<button class="button" id="support-without-report">${icon("external")} Написать без отчёта</button><span class="dialog-spacer"></span><button class="button primary" id="create-support-report" ${dialog.creating ? "disabled" : ""}>${dialog.creating ? `<span class="spinner"></span> Готовим отчёт…` : `${icon("support")} Создать отчёт`}</button>`;
-  return `<div class="dialog-backdrop" id="support-dialog-backdrop"><section class="process-dialog support-dialog card" role="dialog" aria-modal="true" aria-labelledby="support-dialog-title"><header class="dialog-header"><div><h2 id="support-dialog-title">Сообщить о проблеме</h2><p>Чат поддержки Levik VPN в Telegram</p></div><button class="button icon-button" id="close-support-dialog" aria-label="Закрыть">${icon("close")}</button></header><div class="support-dialog-body">${check}${content}</div><footer class="dialog-actions">${actions}</footer></section></div>`;
+    ? `<span class="dialog-spacer"></span><button class="button" id="close-support-dialog-footer">${copy.settings.close}</button><button class="button primary" id="open-support-chat">${icon("external")} ${copy.support.openChat}</button>`
+    : `<button class="button" id="support-without-report">${icon("external")} ${copy.support.withoutReport}</button><span class="dialog-spacer"></span><button class="button primary" id="create-support-report" ${dialog.creating ? "disabled" : ""}>${dialog.creating ? `<span class="spinner"></span> ${copy.support.building}` : `${icon("support")} ${copy.support.create}`}</button>`;
+  return `<div class="dialog-backdrop" id="support-dialog-backdrop"><section class="process-dialog support-dialog card" role="dialog" aria-modal="true" aria-labelledby="support-dialog-title"><header class="dialog-header"><div><h2 id="support-dialog-title">${copy.support.title}</h2><p>${copy.support.chat}</p></div><button class="button icon-button" id="close-support-dialog" aria-label="${copy.settings.close}">${icon("close")}</button></header><div class="support-dialog-body">${check}${content}</div><footer class="dialog-actions">${actions}</footer></section></div>`;
 }
 
 function renderDiagnosis(): string {
   const { running, result } = diagnosis;
   const body = running || !result
-    ? `<p class="diagnosis-text"><span class="spinner small"></span> Проверяем сеть, VPN и популярные сервисы…</p>`
+    ? `<p class="diagnosis-text"><span class="spinner small"></span> ${copy.support.checking}</p>`
     : `<p class="diagnosis-text">${escapeHtml(result.text)}</p>${result.action && result.action !== "support" && result.actionLabel
       ? `<button class="button" id="diagnosis-action" data-diagnosis-action="${escapeAttribute(result.action)}">${escapeHtml(result.actionLabel)}</button>`
-      : ""}${result.action === "retry" ? "" : `<button class="button compact" id="diagnosis-recheck">Проверить снова</button>`}`;
+      : ""}${result.action === "retry" ? "" : `<button class="button compact" id="diagnosis-recheck">${copy.support.recheck}</button>`}`;
   return `<section class="diagnosis" aria-live="polite" aria-busy="${running}"><span class="diagnosis-icon">${icon("pulse")}</span><div class="diagnosis-body">${body}</div></section>`;
 }
 
@@ -1203,8 +1214,8 @@ function bindPageEvents(): void {
     const subscriptionId = button.dataset.revokeSubscriptionId;
     const deviceId = button.dataset.revokeDeviceId;
     if (!subscriptionId || !deviceId) return;
-    const label = state?.account?.subscriptions.find((item) => item.uuid === subscriptionId)?.devices.items.find((item) => item.id === deviceId)?.label ?? "это устройство";
-    if (confirm(`Отвязать «${label}» от подписки?`)) void run(() => window.levik.revokeDevice(subscriptionId, deviceId));
+    const label = state?.account?.subscriptions.find((item) => item.uuid === subscriptionId)?.devices.items.find((item) => item.id === deviceId)?.label ?? copy.profile.defaultDevice;
+    if (confirm(copy.profile.unlinkConfirm(label))) void run(() => window.levik.revokeDevice(subscriptionId, deviceId));
   }));
   document.querySelectorAll<HTMLElement>("[data-shield-subscription-id]").forEach((button) => listen(button, "click", () => {
     const subscriptionId = button.dataset.shieldSubscriptionId;
@@ -1257,7 +1268,7 @@ function bindPageEvents(): void {
     if (url) void run(() => navigator.clipboard.writeText(url));
   });
   listen(document.getElementById("logout-button"), "click", () => {
-    if (confirm("Выйти из Levik Account на этом компьютере? Текущий VPN-туннель будет остановлен.")) void run(() => window.levik.logout());
+    if (confirm(copy.profile.signOutConfirm)) void run(() => window.levik.logout());
   });
   pairingUi.bind();
 }
@@ -1374,7 +1385,7 @@ async function runDiagnosis(): Promise<void> {
   } catch {
     diagnosis = {
       running: false,
-      result: { verdict: "FAILED", text: "Не удалось проверить. Создайте отчёт — поддержка разберётся.", action: null, actionLabel: null },
+      result: { verdict: "FAILED", text: copy.support.checkFailed, action: null, actionLabel: null },
     };
   }
   render();
@@ -1413,7 +1424,7 @@ function applyProcessFilter(): void {
 }
 
 function applyServerFilter(): void {
-  const query = serverSearchQuery.trim().toLocaleLowerCase("ru");
+  const query = serverSearchQuery.trim().toLocaleLowerCase(desktopLocale);
   let visible = 0;
   document.querySelectorAll<HTMLElement>("[data-server-filter]").forEach((element) => {
     const matchesSearch = !query || (element.dataset.serverFilter ?? "").includes(query);
@@ -1434,7 +1445,7 @@ function snapshotRenderKey(snapshot: AppSnapshot): string {
 
 function updateLiveData(): void {
   if (!state) return;
-  updateTrafficHistory(root, state.trafficHistory ?? [], formatBytes);
+  updateTrafficHistory(root, state.trafficHistory ?? [], formatBytes, desktopLocale);
   document.querySelectorAll<HTMLElement>("[data-session-duration]").forEach((element) => {
     element.textContent = formatDuration(sessionSeconds());
   });
@@ -1446,7 +1457,7 @@ function updateLiveData(): void {
     const bar = document.querySelector<HTMLElement>(`[data-drop-progress="${CSS.escape(transfer.id)}"]`);
     if (bar) bar.style.width = `${dropPercent(transfer)}%`;
     const line = document.querySelector<HTMLElement>(`[data-drop-amount="${CSS.escape(transfer.id)}"]`);
-    if (line) line.textContent = dropAmountText(transfer);
+    if (line) line.textContent = dropAmountText(transfer, desktopLocale);
   }
   dropUi.live();
   const logView = document.querySelector<HTMLElement>(".log-view");
@@ -1484,11 +1495,11 @@ function sessionSeconds(): number {
 }
 
 function statusTitle(status: AppSnapshot["status"]): string {
-  return ({ disconnected: "Не подключено", connecting: "Подключение", connected: "VPN включён", reconnecting: "Восстановление", disconnecting: "Отключение", error: "Ошибка соединения" })[status];
+  return copy.status[status];
 }
 
 function routingTitle(mode: AppSettings["routingMode"]): string {
-  return ({ global: "Весь трафик", bypassRu: "Сайты вне России", blockedOnly: "Выбранные сайты" })[mode];
+  return copy.routing[mode];
 }
 
 function serverProtocol(server: TunnelServer): string {
@@ -1547,10 +1558,11 @@ function formatDuration(seconds: number): string {
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} Б`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} КБ`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} МБ`;
-  return `${(bytes / 1024 ** 3).toFixed(1)} ГБ`;
+  const [b, kb, mb, gb] = copy.stats.byteUnits;
+  if (bytes < 1024) return `${bytes} ${b}`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} ${kb}`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} ${mb}`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} ${gb}`;
 }
 
 function requiredElement(id: string): HTMLElement {

@@ -1,6 +1,7 @@
 import { open } from "node:fs/promises";
 import { clipboard, dialog, ipcMain, shell } from "electron";
 import type { BrowserWindow } from "electron";
+import type { DesktopLocale } from "../desktop-core/shared/locale";
 import { IPC, isDiagnosisAction } from "../shared/contracts";
 import { isDropAnswer, isDropControl } from "../shared/drop";
 import { isRemoteCommand } from "../shared/remote";
@@ -8,10 +9,12 @@ import type { AppSettings, CabinetTarget } from "../shared/contracts";
 import { AppController } from "./appController";
 import { isAbsolute } from "node:path";
 import { listMacApplications, macApplicationFromPath } from "./macos/processes";
+import { nativeMessages } from "./nativeLocale";
 import { isAllowedExternalUrl, isCabinetTarget } from "./platform/links";
 import { isPairingId } from "./platform/devicePairing";
 
-export function registerIpc(controller: AppController, window: BrowserWindow): void {
+export function registerIpc(controller: AppController, window: BrowserWindow, locale: DesktopLocale = "ru"): void {
+  const copy = nativeMessages(locale).dialogs;
   ipcMain.handle(IPC.snapshot, () => controller.snapshot());
   ipcMain.handle(IPC.login, async (_event, shouldOpenExternal: unknown = true) => {
     if (typeof shouldOpenExternal !== "boolean") throw new Error("Некорректный способ входа");
@@ -52,8 +55,8 @@ export function registerIpc(controller: AppController, window: BrowserWindow): v
   ipcMain.handle(IPC.disconnectGuest, () => controller.disconnectGuest());
   ipcMain.handle(IPC.importGuestInvite, async () => {
     const result = await dialog.showOpenDialog(window, {
-      title: "Выберите гостевое приглашение с телефона", buttonLabel: "Подключиться",
-      properties: ["openFile", "dontAddToRecent"], filters: [{ name: "Приглашение Levik", extensions: ["txt", "levik"] }],
+      title: copy.importInvite, buttonLabel: copy.connect,
+      properties: ["openFile", "dontAddToRecent"], filters: [{ name: copy.inviteFilter, extensions: ["txt", "levik"] }],
     });
     if (result.canceled || !result.filePaths[0]) return;
     const file = await open(result.filePaths[0], "r");
@@ -78,10 +81,10 @@ export function registerIpc(controller: AppController, window: BrowserWindow): v
   ipcMain.handle(IPC.listProcesses, () => listMacApplications());
   ipcMain.handle(IPC.selectExecutable, async () => {
     const result = await dialog.showOpenDialog(window, {
-      title: "Выберите приложение macOS",
-      buttonLabel: "Добавить",
+      title: copy.chooseApp,
+      buttonLabel: copy.add,
       properties: ["openFile", "dontAddToRecent"],
-      filters: [{ name: "Приложения macOS", extensions: ["app"] }],
+      filters: [{ name: copy.appFilter, extensions: ["app"] }],
     });
     const filePath = result.filePaths[0];
     if (result.canceled || !filePath) return null;
@@ -144,8 +147,8 @@ export function registerIpc(controller: AppController, window: BrowserWindow): v
     let files: string[];
     if (paths === null) {
       const result = await dialog.showOpenDialog(window, {
-        title: "Файлы для передачи",
-        buttonLabel: "Отправить",
+        title: copy.sendFiles,
+        buttonLabel: copy.send,
         properties: ["openFile", "multiSelections", "dontAddToRecent"],
       });
       if (result.canceled) return;
@@ -169,8 +172,8 @@ export function registerIpc(controller: AppController, window: BrowserWindow): v
   });
   ipcMain.handle(IPC.chooseDropFolder, async () => {
     const result = await dialog.showOpenDialog(window, {
-      title: "Папка для полученных файлов",
-      buttonLabel: "Выбрать",
+      title: copy.receiveFolder,
+      buttonLabel: copy.choose,
       defaultPath: controller.snapshot().drop.folder,
       properties: ["openDirectory", "createDirectory", "dontAddToRecent"],
     });

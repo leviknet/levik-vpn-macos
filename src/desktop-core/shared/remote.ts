@@ -1,3 +1,5 @@
+import type { DesktopLocale } from "./locale";
+
 /**
  * The remote, docs/app-platform.md "Remote". Disconnecting is deliberately not
  * a command: an app answers "unsupported" to anything outside this list.
@@ -45,6 +47,19 @@ export const REMOTE_COMMAND_LABELS: Record<RemoteCommand, string> = {
   collect_diagnostics: "Собрать диагностику",
 };
 
+const ENGLISH_COMMAND_LABELS: Record<RemoteCommand, string> = {
+  connect: "Connect",
+  auto_server: "Auto-select server",
+  refresh_profile: "Refresh profile",
+  check_update: "Check for updates",
+  collect_diagnostics: "Collect diagnostics",
+};
+
+export function remoteCommandLabel(command: string, locale: DesktopLocale = "ru"): string {
+  const labels = locale === "en" ? ENGLISH_COMMAND_LABELS : REMOTE_COMMAND_LABELS;
+  return isRemoteCommand(command) ? labels[command] : command;
+}
+
 export function isRemoteCommand(value: unknown): value is RemoteCommand {
   return typeof value === "string" && (REMOTE_COMMANDS as readonly string[]).includes(value);
 }
@@ -53,35 +68,64 @@ export function isFinalState(state: RemoteCommandState): boolean {
   return state === "done" || state === "failed" || state === "unsupported" || state === "expired";
 }
 
+const remoteCopy = {
+  ru: {
+    pendingOfflinePhone: "Отправлено. Телефон получит команду, когда откроет Levik VPN.",
+    pending: "Отправлено, ждём устройство…",
+    delivered: "Устройство получило команду и выполняет её…",
+    updateAvailable: (version: string) => `Доступна версия ${version}: приложение предложит обновиться.`,
+    upToDate: "Обновлений нет: стоит последняя версия.",
+    diagnosticsReady: "Диагностика собрана.",
+    done: "Готово.",
+    needsPermission: "Не получилось: на устройстве нужно один раз разрешить VPN.",
+    failed: "Не получилось выполнить команду на устройстве.",
+    unsupported: "Эта версия приложения не умеет выполнять такую команду.",
+    expired: "Устройство не ответило за 10 минут.",
+    idlePhone: "Телефон получает команды, пока на нём включён VPN или открыт Levik VPN.",
+    idleDesktop: "Компьютер получает команды, пока на нём запущен Levik VPN.",
+  },
+  en: {
+    pendingOfflinePhone: "Sent. The phone will receive the command when Levik VPN is opened.",
+    pending: "Sent. Waiting for the device…",
+    delivered: "The device received the command and is running it…",
+    updateAvailable: (version: string) => `Version ${version} is available. The app will offer the update.`,
+    upToDate: "The app is up to date.",
+    diagnosticsReady: "Diagnostics collected.",
+    done: "Done.",
+    needsPermission: "The device needs VPN permission before it can connect.",
+    failed: "The device could not run the command.",
+    unsupported: "This app version does not support the command.",
+    expired: "The device did not respond within 10 minutes.",
+    idlePhone: "The phone receives commands while its VPN is on or Levik VPN is open.",
+    idleDesktop: "The computer receives commands while Levik VPN is running.",
+  },
+};
+
 /** One line about the last command for the device. */
-export function remoteStatusText(command: IssuedCommand, device: RemoteDevice | undefined): string {
+export function remoteStatusText(command: IssuedCommand, device: RemoteDevice | undefined, locale: DesktopLocale = "ru"): string {
+  const copy = remoteCopy[locale];
   switch (command.state) {
     case "pending":
-      return device?.platform === "android" && !device.online
-        ? "Отправлено. Телефон получит команду, когда откроет Levik VPN."
-        : "Отправлено, ждём устройство…";
+      return device?.platform === "android" && !device.online ? copy.pendingOfflinePhone : copy.pending;
     case "delivered":
-      return "Устройство получило команду и выполняет её…";
+      return copy.delivered;
     case "done":
       if (command.command === "check_update") {
         return command.detail?.startsWith("available:")
-          ? `Доступна версия ${command.detail.slice("available:".length)}: приложение предложит обновиться.`
-          : "Обновлений нет: стоит последняя версия.";
+          ? copy.updateAvailable(command.detail.slice("available:".length))
+          : copy.upToDate;
       }
-      return command.command === "collect_diagnostics" ? "Диагностика собрана." : "Готово.";
+      return command.command === "collect_diagnostics" ? copy.diagnosticsReady : copy.done;
     case "failed":
-      return command.detail === "vpn_permission"
-        ? "Не получилось: на устройстве нужно один раз разрешить VPN."
-        : "Не получилось выполнить команду на устройстве.";
+      return command.detail === "vpn_permission" ? copy.needsPermission : copy.failed;
     case "unsupported":
-      return "Эта версия приложения не умеет выполнять такую команду.";
+      return copy.unsupported;
     case "expired":
-      return "Устройство не ответило за 10 минут.";
+      return copy.expired;
   }
 }
 
-export function remoteIdleHint(device: RemoteDevice): string {
-  return device.platform === "android"
-    ? "Телефон получает команды, пока на нём включён VPN или открыт Levik VPN."
-    : "Компьютер получает команды, пока на нём запущен Levik VPN.";
+export function remoteIdleHint(device: RemoteDevice, locale: DesktopLocale = "ru"): string {
+  const copy = remoteCopy[locale];
+  return device.platform === "android" ? copy.idlePhone : copy.idleDesktop;
 }

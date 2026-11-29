@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import type { DesktopLocale } from "../../desktop-core/shared/locale";
 import type { AppTab, CabinetTarget, SubscriptionSummary } from "../../shared/contracts";
+import { nativeMessages } from "../nativeLocale";
 
 /** A system notification the app wants to show. */
 export interface AppNotice {
@@ -31,8 +33,10 @@ export function expiryNotices(
   subscriptions: readonly SubscriptionSummary[],
   remembered: ReadonlySet<string>,
   now: number,
+  locale: DesktopLocale = "ru",
 ): Array<{ key: string; milestone: ExpiryMilestone; notice: AppNotice }> {
   const result: Array<{ key: string; milestone: ExpiryMilestone; notice: AppNotice }> = [];
+  const copy = nativeMessages(locale).notices;
   for (const subscription of subscriptions) {
     const status = subscription.status.toLowerCase();
     if (!subscription.expireAt || (status !== "active" && status !== "expired")) continue;
@@ -42,10 +46,10 @@ export function expiryNotices(
     if (!milestone) continue;
     const key = `expiry:${subscription.uuid}:${milestone}:${expireAt}`;
     if (remembered.has(key)) continue;
-    const title = milestone === "expired" ? "Подписка закончилась" : "Подписка скоро закончится";
+    const title = milestone === "expired" ? copy.expired : copy.expirySoon;
     const body = milestone === "expired"
-      ? `«${subscription.title}» больше не действует. Продлите её, чтобы снова подключаться.`
-      : `«${subscription.title}» действует ${milestone === "1d" ? "меньше суток" : "меньше 3 дней"}. Продлите её в личном кабинете.`;
+      ? copy.expiredDetail(subscription.title)
+      : copy.expirySoonDetail(subscription.title, milestone === "1d");
     result.push({ key, milestone, notice: { title, body, tab: "profile" } });
   }
   return result;

@@ -13,6 +13,7 @@ import type { Secrets, StoredReceiver, StoredSender } from "./store";
 import type { Identity } from "./session";
 import { dropFileCount, isOpenDropState } from "../../../shared/drop";
 import type { DropAnswer, DropControl, DropDevice, DropPrompt, DropSnapshot, DropState, DropTransfer } from "../../../shared/drop";
+import type { DesktopLocale } from "../../../shared/locale";
 
 /**
  * LevikDrop in a desktop app, docs/levik-drop.md: presence, the website's
@@ -33,6 +34,7 @@ export interface DropEngineOptions {
   secrets: Secrets;
   statePath: string;
   platform: DropPlatform;
+  locale?: DesktopLocale;
   defaultFolder: string;
   markDownloaded: MarkDownloaded;
   /** The website's error code of a failed request, if it gave one. */
@@ -518,7 +520,11 @@ export class DropEngine extends EventEmitter<DropEngineEvents> {
         if (transfer.state !== "done") await this.discard(transfer.id);
         else if (stored.role === "receiver" && !this.announced.has(transfer.id)) {
           this.announced.add(transfer.id);
-          this.emit("notify", { title: "Файлы получены", body: `${dropFileCount(transfer.fileCount)} от «${transfer.peerName}». Они в папке «${stored.folder ?? this.options.defaultFolder}».` });
+          const files = dropFileCount(transfer.fileCount, this.options.locale);
+          const folder = stored.folder ?? this.options.defaultFolder;
+          this.emit("notify", this.options.locale === "en"
+            ? { title: "Files received", body: `${files} from “${transfer.peerName}”. Find them in “${folder}”.` }
+            : { title: "Файлы получены", body: `${files} от «${transfer.peerName}». Они в папке «${folder}».` });
         }
         if (!this.current(generation)) return;
         stored.finished = true;
@@ -765,8 +771,14 @@ export class DropEngine extends EventEmitter<DropEngineEvents> {
     const transfer = this.web.get(id);
     if (!transfer || this.announced.has(`offer:${id}`)) return;
     this.announced.add(`offer:${id}`);
-    const names = manifest.length === 1 ? `«${manifest[0]?.name ?? "файл"}»` : dropFileCount(manifest.length);
-    this.emit("notify", { title: `Файлы с «${transfer.peerName}»`, body: `${names}. Откройте Levik VPN, чтобы принять или отклонить.` });
+    const files = dropFileCount(manifest.length, this.options.locale);
+    if (this.options.locale === "en") {
+      const names = manifest.length === 1 ? `“${manifest[0]?.name ?? "file"}”` : files;
+      this.emit("notify", { title: `Files from “${transfer.peerName}”`, body: `${names}. Open Levik VPN to accept or decline.` });
+    } else {
+      const names = manifest.length === 1 ? `«${manifest[0]?.name ?? "файл"}»` : files;
+      this.emit("notify", { title: `Файлы с «${transfer.peerName}»`, body: `${names}. Откройте Levik VPN, чтобы принять или отклонить.` });
+    }
   }
 
   private async decline(id: string): Promise<void> {

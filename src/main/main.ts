@@ -1,8 +1,12 @@
 import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, Tray } from "electron";
 import { join } from "node:path";
+import { DESKTOP_LOCALE_ARGUMENT, resolveDesktopLocale } from "../desktop-core/shared/locale";
+import type { DesktopLocale } from "../desktop-core/shared/locale";
 import type { AppSnapshot, AppTab, ConnectionStatus } from "../shared/contracts";
 import { AppController } from "./appController";
 import { openCabinet, registerIpc } from "./ipc";
+import { macHelper } from "./macos/helperClient";
+import { nativeMessages } from "./nativeLocale";
 import { DEEP_LINK_SCHEME, parseDeepLink } from "./platform/links";
 import type { AppNotice } from "./platform/notices";
 import { runReleaseChecks } from "./releaseChecks";
@@ -13,6 +17,8 @@ let controller: AppController | null = null;
 let quitting = false;
 let lastTrayKey = "";
 let started = false;
+let locale: DesktopLocale = "ru";
+let copy = nativeMessages(locale);
 /** A levik:// link that arrived before the window was ready. */
 let pendingLink: AppTab | null = null;
 
@@ -30,16 +36,19 @@ app.on("open-url", (event, url) => {
 });
 
 app.whenReady().then(async () => {
+  locale = resolveDesktopLocale(app.getPreferredSystemLanguages());
+  copy = nativeMessages(locale);
+  macHelper.setLocale(locale);
   // Installed builds only: a development run would register the Electron binary instead.
   if (app.isPackaged) app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: app.name, submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { label: "Выйти из Levik VPN", accelerator: "Command+Q", click: requestQuit }] },
-    { label: "Правка", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
-    { label: "Окно", submenu: [{ role: "minimize" }, { label: "Открыть Levik VPN", click: showWindow }] },
+    { label: app.name, submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { label: copy.menu.quitApp, accelerator: "Command+Q", click: requestQuit }] },
+    { label: copy.menu.edit, submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
+    { label: copy.menu.window, submenu: [{ role: "minimize" }, { label: copy.menu.show, click: showWindow }] },
   ]));
-  controller = new AppController();
+  controller = new AppController(locale);
   mainWindow = createWindow();
-  registerIpc(controller, mainWindow);
+  registerIpc(controller, mainWindow, locale);
   controller.on("changed", updateTray);
   controller.on("updateInstalling", () => { quitting = true; });
   controller.on("notify", showNotice);
@@ -56,8 +65,8 @@ app.whenReady().then(async () => {
   if (app.isPackaged && !app.getPath("exe").startsWith("/Applications/")) {
     void dialog.showMessageBox(mainWindow, {
       type: "info",
-      message: "Переместите Levik VPN в «Программы»",
-      detail: "Откройте Levik VPN из папки «Программы», чтобы подключить VPN и получать обновления.",
+      message: copy.dialogs.moveApp,
+      detail: copy.dialogs.moveAppDetail,
     });
   }
   if (pendingLink) {
@@ -72,7 +81,7 @@ app.whenReady().then(async () => {
 }).catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   console.error("Levik VPN startup failed", message);
-  dialog.showErrorBox("Levik VPN не удалось запустить", message);
+  dialog.showErrorBox(copy.dialogs.startFailed, message);
   app.quit();
 });
 
@@ -86,14 +95,14 @@ app.on("before-quit", (event) => {
     void controller.installUpdate().catch(() => {
       quitting = false;
       showWindow();
-      dialog.showErrorBox("Обновление не установлено", "Повторите установку на Главной или отключите обновления при выходе в настройках.");
+      dialog.showErrorBox(copy.dialogs.updateFailed, copy.dialogs.updateFailedDetail);
     });
     return;
   }
   void controller.shutdown().then(() => app.quit()).catch(() => {
     quitting = false;
     showWindow();
-    dialog.showErrorBox("Не удалось снять защиту сети", "Повторите отключение VPN перед выходом, чтобы не оставить сеть заблокированной.");
+    dialog.showErrorBox(copy.dialogs.protectionFailed, copy.dialogs.protectionFailedDetail);
   });
 });
 
@@ -112,6 +121,7 @@ function createWindow(): BrowserWindow {
     trafficLightPosition: { x: 16, y: 18 },
     webPreferences: {
       preload: join(__dirname, "..", "preload.js"),
+      additionalArguments: [DESKTOP_LOCALE_ARGUMENT + locale],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -141,7 +151,7 @@ function createTray(): void {
     return;
   }
   tray = new Tray(icon);
-  tray.setToolTip("Levik VPN — не подключено");
+  tray.setToolTip(`Levik VPN — ${copy.menu.status.disconnected}`);
   tray.on("click", () => toggleWindow());
   updateTray(controller?.snapshot());
 }
@@ -167,27 +177,27 @@ function updateTray(snapshot?: AppSnapshot): void {
   if (key === lastTrayKey) return;
   lastTrayKey = key;
   tray.setImage(trayIcon(status));
-  const statusText = trayStatus(status);
+  const statusText = copy.menu.status[status];
   tray.setToolTip(`Levik VPN — ${statusText}${server ? ` · ${server.name}` : ""}`);
   const transitional = ["connecting", "reconnecting", "disconnecting"].includes(status);
   const actions: Electron.MenuItemConstructorOptions[] = [];
   if (available && snapshot) {
     if (snapshot.pauseUntil) {
-      const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" }).format(snapshot.pauseUntil);
-      actions.push({ label: `Пауза до ${time}`, enabled: false });
+      const time = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(snapshot.pauseUntil);
+      actions.push({ label: copy.menu.pauseUntil(time), enabled: false });
     } else if (status === "connected") {
       actions.push({
-        label: "Пауза VPN",
+        label: copy.menu.pause,
         submenu: ([15, 60] as const).map((minutes) => ({
-          label: minutes === 15 ? "На 15 минут" : "На 1 час",
+          label: minutes === 15 ? copy.menu.pause15 : copy.menu.pause60,
           click: () => runTrayAction(() => controller?.pauseVpn(minutes)),
         })),
       });
     }
-    const labels = new Intl.DisplayNames(["ru"], { type: "region" });
+    const labels = new Intl.DisplayNames([locale], { type: "region" });
     if (countries.length) {
       actions.push({
-        label: "Избранные страны",
+        label: copy.menu.favorites,
         enabled: !transitional,
         submenu: countries.map((country) => ({
           label: labels.of(country) ?? country,
@@ -195,40 +205,38 @@ function updateTray(snapshot?: AppSnapshot): void {
         })),
       });
     }
-    const modes = [
-      ["global", "Весь трафик"], ["bypassRu", "Сайты вне России"], ["blockedOnly", "Выбранные сайты"],
-    ] as const;
+    const modes = ["global", "bypassRu", "blockedOnly"] as const;
     actions.push({
-      label: "Режим VPN",
+      label: copy.menu.mode,
       enabled: !transitional,
-      submenu: modes.map(([routingMode, label]) => ({
-        label, type: "radio", checked: snapshot.settings.routingMode === routingMode,
+      submenu: modes.map((routingMode) => ({
+        label: copy.menu.modes[routingMode], type: "radio", checked: snapshot.settings.routingMode === routingMode,
         click: () => runTrayAction(() => controller?.updateSettings({ routingMode })),
       })),
     });
   }
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: mainWindow?.isVisible() ? "Скрыть Levik VPN" : "Открыть Levik VPN", click: () => toggleWindow() },
+    { label: mainWindow?.isVisible() ? copy.menu.hide : copy.menu.show, click: () => toggleWindow() },
     { type: "separator" },
-    { label: "Подключить", enabled: !transitional && status !== "connected", click: () => void controller?.connect() },
-    { label: "Отключить", enabled: status === "connected" || status === "error", click: () => {
+    { label: copy.menu.connect, enabled: !transitional && status !== "connected", click: () => void controller?.connect() },
+    { label: copy.menu.disconnect, enabled: status === "connected" || status === "error", click: () => {
       void controller?.disconnect().catch(() => {
         showWindow();
-        dialog.showErrorBox("Не удалось отключить VPN", "Повторите отключение, чтобы снять защиту сети.");
+        dialog.showErrorBox(copy.dialogs.disconnectFailed, copy.dialogs.disconnectFailedDetail);
       });
     } },
     { type: "separator" },
     ...actions,
-    { label: "Мои правила…", click: () => void (controller ? openCabinet(controller, "/dashboard/rules") : Promise.resolve()).catch(() => showWindow()) },
+    { label: copy.menu.rules, click: () => void (controller ? openCabinet(controller, "/dashboard/rules") : Promise.resolve()).catch(() => showWindow()) },
     { type: "separator" },
-    { label: "Выход", click: requestQuit },
+    { label: copy.menu.quit, click: requestQuit },
   ]));
 }
 
 function runTrayAction(operation: () => Promise<unknown> | undefined): void {
   void operation()?.catch((error: unknown) => {
     showWindow();
-    dialog.showErrorBox("Не удалось выполнить действие", error instanceof Error ? error.message : "Повторите действие в приложении.");
+    dialog.showErrorBox(copy.dialogs.actionFailed, error instanceof Error ? error.message : copy.dialogs.actionFailedDetail);
   });
 }
 
@@ -240,10 +248,6 @@ function trayIcon(status: ConnectionStatus): Electron.NativeImage {
     return statusIcon;
   }
   return nativeImage.createFromPath(applicationIconPath()).resize({ width: 16, height: 16 });
-}
-
-function trayStatus(status: ConnectionStatus): string {
-  return ({ disconnected: "не подключено", connecting: "подключение", connected: "подключено", reconnecting: "восстановление", disconnecting: "отключение", error: "ошибка" })[status];
 }
 
 function applicationIconPath(): string {
