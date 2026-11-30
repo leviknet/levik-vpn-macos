@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UpdateInfo } from "electron-updater";
-import { cleanupPreparedMacUpdate, isSafeMacUpdateArchiveEntry, launchMacUpdateInstaller, verifyDownloadedUpdate } from "../src/main/update/macUpdateInstaller";
+import { isSafeMacUpdateArchiveEntry, launchMacUpdateInstaller, verifyDownloadedUpdate } from "../src/main/update/macUpdateInstaller";
 import { ADMIN_LAUNCH_SCRIPT } from "../src/main/macos/helperClient";
 
 vi.mock("electron", () => ({
@@ -14,9 +14,17 @@ vi.mock("electron", () => ({
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  // A wrapper avoids copying execFile's custom promisify implementation,
-  // which would bypass the mock and invoke the privileged AppleScript.
-  return { ...actual, execFile: vi.fn((...args: Parameters<typeof actual.execFile>) => actual.execFile(...args)) };
+  const { promisify } = await import("node:util");
+  const mock = vi.fn((...args: Parameters<typeof actual.execFile>) => actual.execFile(...args));
+  // Return stdout and stderr like execFile, without bypassing the mock.
+  const execFile = Object.assign(mock, {
+    [promisify.custom]: (file: string, args: string[], options: Parameters<typeof actual.execFile>[2]) =>
+      new Promise((resolve, reject) => mock(file, args, options, (error, stdout, stderr) => {
+        if (error) reject(error);
+        else resolve({ stdout, stderr });
+      })),
+  });
+  return { ...actual, execFile };
 });
 
 const temporaryDirectories: string[] = [];
@@ -31,10 +39,9 @@ describe.skipIf(process.platform !== "darwin")("macOS installer handoff", () => 
   async function setupInstaller(helperScript: string) {
     const directory = await mkdtemp(join(tmpdir(), "levik-installer-test-"));
     temporaryDirectories.push(directory);
-    // Exercise quoting for executable, bundle, marker and log paths.
-    const stagingRoot = join(directory, "user's $(literal) update");
+    // Exercise quoting for the executable and ZIP paths.
+    const archivePath = join(directory, "user's $(literal) update.zip");
     const resourcesPath = join(directory, "app's resources");
-    await mkdir(stagingRoot);
     await mkdir(join(resourcesPath, "native"), { recursive: true });
     await writeFile(join(resourcesPath, "native", "levik-helper"), `#!/bin/sh\nset -eu\n${helperScript}\n`, { mode: 0o755 });
     vi.stubGlobal("process", Object.assign(Object.create(process) as NodeJS.Process, { resourcesPath }));
@@ -47,38 +54,35 @@ describe.skipIf(process.platform !== "darwin")("macOS installer handoff", () => 
       return actual.execFile(file, ["-e", "on run argv\n do shell script (item 1 of argv)\nend run", args![2]!], options, callback);
     });
     return {
-      archivePath: join(directory, "update.zip"),
+      archivePath,
       version: "1.2.8",
       sha512: "checksum",
-      bundlePath: join(stagingRoot, "Levik VPN.app"),
-      stagingRoot,
     };
   }
 
   it("launches without a terminal and survives SIGHUP after the launching shell exits", async () => {
     const update = await setupInstaller([
       'test ! -t 0 && test ! -t 1 && test ! -t 2',
+      'printf "ready\\n"',
+      'exec 1>&-',
       // Wait for AppleScript to return before signalling the helper.
-      'while [ ! -f "${5}.released" ]; do /bin/sleep 0.05; done',
+      'until [ -f "${3}.released" ]; do /bin/sleep 0.05; done',
       'kill -HUP "$$"',
-      'printf "%s\\n" "$@" > "${5}.args"',
-      'printf "ready\\n" > "$5"',
+      'printf "%s\\n" "$@" > "${3}.args"',
     ].join("\n"));
     const launch = launchMacUpdateInstaller(update);
     try {
-      await vi.waitFor(() => expect(vi.mocked(execFile).mock.results[0]?.value.exitCode).toBe(0), { timeout: 10_000 });
+      await expect(launch).resolves.toBeUndefined();
     } finally {
-      await writeFile(join(update.stagingRoot, ".installer-ready.released"), "");
+      await writeFile(`${update.archivePath}.released`, "");
     }
-    await expect(launch).resolves.toBeUndefined();
-    expect(await readFile(join(update.stagingRoot, ".installer-ready.args"), "utf8")).toBe([
-      "--install-update", String(process.pid), update.bundlePath, update.version, join(update.stagingRoot, ".installer-ready"), "",
-    ].join("\n"));
-    expect(await readFile(join(update.stagingRoot, "installer.log"), "utf8")).toBe("");
+    await vi.waitFor(async () => expect(await readFile(`${update.archivePath}.args`, "utf8")).toBe([
+      "--install-update", String(process.pid), update.archivePath, update.version, update.sha512, "",
+    ].join("\n")));
   }, 30_000);
 
   it("reports helper startup errors instead of waiting for readiness", async () => {
-    const update = await setupInstaller('printf "installer failed\\n" >&2\nexit 1');
+    const update = await setupInstaller('printf "error\\ninstaller failed\\n"\nexit 1');
     await expect(launchMacUpdateInstaller(update)).rejects.toThrow("installer failed");
   });
 });
@@ -117,23 +121,6 @@ describe("custom macOS update verification", () => {
     await expect(verifyDownloadedUpdate([archivePath], info)).rejects.toThrow(/размер|сумма/);
   });
 
-  it("removes a prepared application bundle containing app.asar", async () => {
-    const stagingRoot = await mkdtemp(join(tmpdir(), "levik-update-test-"));
-    temporaryDirectories.push(stagingRoot);
-    const resources = join(stagingRoot, "Levik VPN.app", "Contents", "Resources");
-    await mkdir(resources, { recursive: true });
-    await writeFile(join(resources, "app.asar"), "archive");
-
-    await cleanupPreparedMacUpdate({
-      archivePath: join(stagingRoot, "update.zip"),
-      version: "1.2.8",
-      sha512: "checksum",
-      bundlePath: join(stagingRoot, "Levik VPN.app"),
-      stagingRoot,
-    });
-
-    await expect(access(stagingRoot)).rejects.toMatchObject({ code: "ENOENT" });
-  });
 });
 
 function updateInfo(version: string, archivePath: string, contents: Buffer): UpdateInfo {

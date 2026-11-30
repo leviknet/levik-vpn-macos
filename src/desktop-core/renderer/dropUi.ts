@@ -19,7 +19,7 @@ export interface DropUiHost {
   busy(id: string): boolean;
   /** The device files are being offered to right now. */
   sendingTo(): string | null;
-  send(deviceId: string, paths: string[]): void;
+  send(deviceId: string, files: File[]): void;
   answer(transfer: DropTransfer, answer: DropAnswer): void;
   control(id: string, action: DropControl): void;
   showFiles(id: string): void;
@@ -588,12 +588,12 @@ export function mountDropUi(host: DropUiHost): DropUi {
     hideOverlay();
     const deviceId = tile?.dataset.overlayDevice;
     if (!deviceId) return;
-    const paths = window.levik.dropFilePaths(event.dataTransfer ? Array.from(event.dataTransfer.files) : []);
-    if (paths.length === 0) {
+    const files = event.dataTransfer ? Array.from(event.dataTransfer.files) : [];
+    if (!window.levik.hasSystemDropFiles(files)) {
       host.toast(host.fileManagerHint);
       return;
     }
-    host.send(deviceId, paths);
+    host.send(deviceId, files);
   });
 
   // Buttons -----------------------------------------------------------------------------

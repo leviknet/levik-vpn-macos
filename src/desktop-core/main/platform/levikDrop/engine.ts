@@ -3,7 +3,7 @@ import { describeSources, freeBytes, planTargets, removePartials, TargetFiles, T
 import type { MarkDownloaded } from "./files";
 import { RelayLink } from "./link";
 import type { LinkHost, LinkStatus } from "./link";
-import { MAX_FILES, MAX_TOTAL } from "./protocol";
+import { MAX_FILES, MAX_MANIFEST_ENTRIES, MAX_MANIFEST_NAME_UNITS, MAX_TOTAL } from "./protocol";
 import type { ManifestFile } from "./protocol";
 import { joinRelay, parseEndpoints } from "./relay";
 import type { RelayEndpoint } from "./relay";
@@ -339,9 +339,11 @@ export class DropEngine extends EventEmitter<DropEngineEvents> {
     this.assertCurrent(generation);
     const unique = [...new Set(paths)];
     if (unique.length < 1) return;
-    if (unique.length > MAX_FILES) throw new Error("Слишком много файлов для файловой системы.");
+    if (unique.length > MAX_MANIFEST_ENTRIES) throw new Error("Слишком много файлов для одной передачи.");
     const files = await describeSources(unique);
     this.assertCurrent(generation);
+    const nameUnits = files.reduce((units, file) => units + file.name.length, 0);
+    if (nameUnits > MAX_MANIFEST_NAME_UNITS) throw new Error("Имена файлов слишком длинные для одной передачи.");
     const total = files.reduce((sum, file) => sum + file.size, 0);
     if (!Number.isSafeInteger(total) || total > MAX_TOTAL) throw new Error("Размер файлов не поддерживается файловой системой.");
     this.creating++;

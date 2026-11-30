@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import type { Hash } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, link, open, stat, statfs, unlink } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { link, lstat, open, stat, statfs, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { numberedName, partialName, safeFileName } from "./fileNames";
 import { MAX_CHUNK } from "./protocol";
 import type { FailReason, ManifestFile } from "./protocol";
@@ -110,11 +112,56 @@ export interface TargetFile {
   name: string;
   size: number;
   partial: string;
+  /** Device, inode and creation time of the reserved partial file. */
+  identity?: string;
   /** Where the finished file lies; null until it is in place. */
   final: string | null;
 }
 
 export type MarkDownloaded = (path: string) => Promise<void>;
+
+function partialIdentity(info: BigIntStats): string {
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+}
+
+function checkedPartial(info: BigIntStats, identity?: string): string {
+  const current = partialIdentity(info);
+  const ownUid = process.getuid?.();
+  if (!info.isFile() || info.nlink !== 1n || (ownUid !== undefined && info.uid !== BigInt(ownUid)) ||
+    (identity !== undefined && current !== identity)) {
+    throw new TransferFailure("storage_error", "Invalid partial file");
+  }
+  return current;
+}
+
+async function openPartial(target: TargetFile, create = false): Promise<FileHandle> {
+  let identity: string;
+  try {
+    identity = checkedPartial(await lstat(target.partial, { bigint: true }), target.identity);
+  } catch (error) {
+    if (!create || code(error) !== "ENOENT") throw error;
+    // Missing partial data can restart at byte zero. Reserve a new inode
+    // exclusively so a concurrent path cannot acquire write authority.
+    const handle = await open(target.partial, "wx+", 0o644);
+    try {
+      target.identity = checkedPartial(await handle.stat({ bigint: true }));
+      return handle;
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
+  }
+  // Some platforms do not expose O_NOFOLLOW. The descriptor identity check
+  // is required on every platform and precedes all writes and truncation.
+  const handle = await open(target.partial, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    target.identity = checkedPartial(await handle.stat({ bigint: true }), identity);
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => {});
+    throw error;
+  }
+}
 
 /** Atomically reserve partial files, including across simultaneous local transfers. */
 export async function planTargets(folder: string, manifest: readonly ManifestFile[]): Promise<TargetFile[]> {
@@ -126,8 +173,12 @@ export async function planTargets(folder: string, manifest: readonly ManifestFil
         const partial = join(folder, partialName(numberedName(name, attempt)));
         try {
           const handle = await open(partial, "wx", 0o644);
-          targets.push({ name, size: file.size, partial, final: null });
-          await handle.close();
+          try {
+            const identity = checkedPartial(await handle.stat({ bigint: true }));
+            targets.push({ name, size: file.size, partial, identity, final: null });
+          } finally {
+            await handle.close();
+          }
           break;
         } catch (error) {
           if (code(error) === "EEXIST") continue;
@@ -180,38 +231,27 @@ export class TargetFiles {
         prefix.push(null);
         continue;
       }
-      let length = 0;
-      try {
-        length = (await stat(target.partial)).size;
-      } catch {
-        length = 0;
-      }
-      const keep = Math.min(length, Math.max(0, target.size - 1));
       const hash = createHash("sha256");
-      if (keep > 0) {
+      let keep = 0;
+      try {
+        const handle = await openPartial(target, true);
         try {
-          const handle = await open(target.partial, "r+");
-          try {
-            if (length !== keep) await handle.truncate(keep);
-            const buffer = Buffer.allocUnsafe(MAX_CHUNK);
-            let position = 0;
-            while (position < keep) {
-              const { bytesRead } = await handle.read(buffer, 0, Math.min(MAX_CHUNK, keep - position), position);
-              if (bytesRead === 0) break;
-              hash.update(buffer.subarray(0, bytesRead));
-              position += bytesRead;
-            }
-            if (position !== keep) throw new Error("short read");
-          } finally {
-            await handle.close();
+          const length = (await handle.stat()).size;
+          keep = Math.min(length, Math.max(0, target.size - 1));
+          if (length !== keep) await handle.truncate(keep);
+          const buffer = Buffer.allocUnsafe(Math.min(keep, MAX_CHUNK));
+          let position = 0;
+          while (position < keep) {
+            const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, keep - position), position);
+            if (bytesRead === 0) throw new Error("short read");
+            hash.update(buffer.subarray(0, bytesRead));
+            position += bytesRead;
           }
-        } catch {
-          await unlink(target.partial).catch(() => {});
-          offsets.push(0);
-          prefix.push(null);
-          this.hashes.set(index, { length: 0, hash: createHash("sha256") });
-          continue;
+        } finally {
+          await handle.close();
         }
+      } catch (error) {
+        throw storageFailure(error);
       }
       offsets.push(keep);
       prefix.push(keep > 0 ? hash.copy().digest("hex") : null);
@@ -236,7 +276,7 @@ export class TargetFiles {
       if (known.length !== offset) throw new TransferFailure("protocol");
       let handle: FileHandle;
       try {
-        handle = await open(target.partial, offset === 0 ? "w" : "r+", 0o644);
+        handle = await this.openForWriting(target, offset);
       } catch (error) {
         throw storageFailure(error);
       }
@@ -266,7 +306,7 @@ export class TargetFiles {
       const known = this.hashes.get(index) ?? { length: 0, hash: createHash("sha256") };
       let handle: FileHandle;
       try {
-        handle = await open(target.partial, known.length === 0 ? "w" : "r+", 0o644);
+        handle = await this.openForWriting(target, known.length);
       } catch (error) {
         throw storageFailure(error);
       }
@@ -274,6 +314,7 @@ export class TargetFiles {
       this.hashes.delete(index);
     }
     this.writing = null;
+    let final: string;
     try {
       if (writing.written !== target.size) throw new TransferFailure("protocol");
       if (writing.hash.digest("hex") !== sha256) throw new TransferFailure("integrity");
@@ -282,37 +323,65 @@ export class TargetFiles {
       } catch (error) {
         throw storageFailure(error);
       }
+      final = await this.place(target, writing.handle);
     } catch (error) {
-      await writing.handle.close().catch(() => {});
-      if (error instanceof TransferFailure && error.reason === "integrity") await unlink(target.partial).catch(() => {});
+      if (error instanceof TransferFailure && error.reason === "integrity") await removePartials([target]);
       throw error;
+    } finally {
+      await writing.handle.close().catch(() => {});
     }
-    await writing.handle.close().catch(() => {});
-    const final = await this.place(target);
     target.final = final;
     await this.mark(final).catch(() => {});
     return final;
   }
 
-  /** Never overwrites: use an exclusive copy on filesystems without hard links. */
-  private async place(target: TargetFile): Promise<string> {
+  private async openForWriting(target: TargetFile, offset: number): Promise<FileHandle> {
+    const handle = await openPartial(target, offset === 0);
+    try {
+      if (offset === 0) await handle.truncate(0);
+      else if ((await handle.stat()).size !== offset) throw new TransferFailure("storage_error", "Invalid partial size");
+      return handle;
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  /** Never overwrites: use an exclusive descriptor copy without hard links. */
+  private async place(target: TargetFile, handle: FileHandle): Promise<string> {
     for (let attempt = 0; ; attempt++) {
       const candidate = join(this.folder, numberedName(target.name, attempt));
       try {
+        checkedPartial(await lstat(target.partial, { bigint: true }), target.identity);
         await link(target.partial, candidate);
-        await unlink(target.partial).catch(() => {});
-        return candidate;
       } catch (error) {
         if (code(error) === "EEXIST") continue;
+        if (error instanceof TransferFailure) throw error;
         try {
-          await copyFile(target.partial, candidate, constants.COPYFILE_EXCL);
-          await unlink(target.partial).catch(() => {});
+          const output = await open(candidate, "wx", 0o644);
+          try {
+            await pipeline(handle.createReadStream({ start: 0, autoClose: false }), output.createWriteStream({ autoClose: false }));
+          } catch (copyError) {
+            await unlink(candidate).catch(() => {});
+            throw copyError;
+          } finally {
+            await output.close().catch(() => {});
+          }
+          await removePartials([target]);
           return candidate;
         } catch (copyError) {
           if (code(copyError) === "EEXIST") continue;
           throw storageFailure(copyError);
         }
       }
+      const linked = await lstat(candidate, { bigint: true });
+      if (!linked.isFile() || partialIdentity(linked) !== target.identity) {
+        await unlink(candidate).catch(() => {});
+        throw new TransferFailure("storage_error", "Invalid final file");
+      }
+      // The verified final link makes nlink 2 until the partial name is removed.
+      await removePartials([target]);
+      return candidate;
     }
   }
 
@@ -332,5 +401,13 @@ export class TargetFiles {
 }
 
 export async function removePartials(targets: readonly TargetFile[]): Promise<void> {
-  for (const target of targets) if (!target.final) await unlink(target.partial).catch(() => {});
+  for (const target of targets) {
+    if (target.final) continue;
+    try {
+      const info = await lstat(target.partial, { bigint: true });
+      if (target.identity === undefined) checkedPartial(info);
+      else if (!info.isFile() || partialIdentity(info) !== target.identity) continue;
+      await unlink(target.partial);
+    } catch { /* The reserved partial file may have already been removed. */ }
+  }
 }

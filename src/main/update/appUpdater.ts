@@ -9,12 +9,11 @@ import type { AppSnapshot } from "../../shared/contracts";
 import { serviceEndpoints } from "../platform/serviceEndpoints";
 import { releaseDecision, type ManagedRelease } from "./releaseControl";
 import {
-  cleanupPreparedMacUpdate,
   launchMacUpdateInstaller,
   prepareMacUpdate,
   verifyDownloadedUpdate,
 } from "./macUpdateInstaller";
-import type { DownloadedMacUpdate, PreparedMacUpdate } from "./macUpdateInstaller";
+import type { DownloadedMacUpdate } from "./macUpdateInstaller";
 
 const STABLE_PATH = "/downloads/macos/stable";
 const PRIMARY_FEED = `https://leviknet.org${STABLE_PATH}`;
@@ -191,25 +190,15 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
   async install(prepare: () => Promise<void>, beforeQuit: () => void): Promise<void> {
     const downloaded = this.downloadedUpdate;
     if (this.state.status !== "downloaded" || !downloaded) throw new Error(this.copy.notDownloaded);
-    let preparedUpdate: PreparedMacUpdate | null = null;
-    let handedOff = false;
     this.patch({ status: "installing", progress: 100, message: this.copy.verifyingApp });
     try {
-      preparedUpdate = await prepareMacUpdate(downloaded);
+      await prepareMacUpdate(downloaded);
       this.patch({ status: "installing", progress: 100, message: this.copy.preparingInstall });
       await prepare();
-      await launchMacUpdateInstaller(preparedUpdate);
-      handedOff = true;
+      await launchMacUpdateInstaller(downloaded);
       beforeQuit();
       app.quit();
     } catch (error) {
-      if (preparedUpdate && !handedOff) {
-        try {
-          await cleanupPreparedMacUpdate(preparedUpdate);
-        } catch (cleanupError) {
-          console.error("Failed to clean prepared macOS update staging", cleanupError);
-        }
-      }
       this.patch({ status: "downloaded", progress: 100, message: `${this.copy.installFailed}: ${safeUpdateError(error, this.locale)}` });
       throw error;
     }

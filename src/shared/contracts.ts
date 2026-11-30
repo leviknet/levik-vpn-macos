@@ -320,9 +320,9 @@ export interface LevikDesktopApi {
   /** LevikDrop: the devices, today's limit and the transfers again. */
   refreshDrop(): Promise<void>;
   /** Sends files to another app of the account; null opens the file picker. */
-  sendDropFiles(deviceId: string, paths: string[] | null): Promise<void>;
-  /** The paths of files dropped onto the window (read in the preload script). */
-  dropFilePaths(files: readonly File[]): string[];
+  sendDropFiles(deviceId: string, files: readonly File[] | null): Promise<void>;
+  /** Checks whether the drop contains files from the operating system. */
+  hasSystemDropFiles(files: readonly File[]): boolean;
   /** Accept/decline an offer, or confirm/reject the code; `code` is the one the window showed. */
   answerDrop(transferId: string, answer: DropAnswer, code: string | null): Promise<void>;
   controlDrop(transferId: string, action: DropControl): Promise<void>;

@@ -46,9 +46,13 @@ const api: LevikDesktopApi = {
   openRemoteNote: (commandId) => ipcRenderer.invoke(IPC.openRemoteNote, commandId),
   setHomeRoad: (enabled) => ipcRenderer.invoke(IPC.setHomeRoad, enabled),
   refreshDrop: () => ipcRenderer.invoke(IPC.refreshDrop),
-  sendDropFiles: (deviceId, paths) => ipcRenderer.invoke(IPC.sendDropFiles, deviceId, paths),
-  // Paths only exist for files from the system (Finder); the main process checks each one.
-  dropFilePaths: (files) => files.map((file) => webUtils.getPathForFile(file)).filter((path) => path !== ""),
+  sendDropFiles: async (deviceId, files) => {
+    if (files === null) return ipcRenderer.invoke(IPC.sendDropFiles, deviceId, null);
+    // Only File objects backed by a native file selection have a path.
+    const paths = files.map((file) => webUtils.getPathForFile(file)).filter(Boolean);
+    if (paths.length) await ipcRenderer.invoke(IPC.sendDropFiles, deviceId, paths);
+  },
+  hasSystemDropFiles: (files) => files.some((file) => webUtils.getPathForFile(file) !== ""),
   answerDrop: (transferId, answer, code) => ipcRenderer.invoke(IPC.answerDrop, transferId, answer, code),
   controlDrop: (transferId, action) => ipcRenderer.invoke(IPC.controlDrop, transferId, action),
   chooseDropFolder: () => ipcRenderer.invoke(IPC.chooseDropFolder),

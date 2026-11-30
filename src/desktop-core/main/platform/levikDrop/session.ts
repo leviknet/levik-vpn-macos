@@ -6,6 +6,8 @@ import type { SourceFile } from "./files";
 import { LanListener, dialLan } from "./lan";
 import {
   ACK_EVERY,
+  MAX_MANIFEST_ENTRIES,
+  MAX_MANIFEST_NAME_UNITS,
   ProtocolError,
   RecordOpener,
   RecordSealer,
@@ -160,6 +162,7 @@ export class Session {
   private lanBroke = false;
   private routeSettled = false;
   private manifestParts: ManifestFile[] = [];
+  private manifestNameUnits = 0;
   private manifestReceived = false;
   private acceptOffsets: number[] = [];
   private acceptPrefixes: Array<string | null> = [];
@@ -397,8 +400,13 @@ export class Session {
         return;
       case "manifest_part": {
         if (!this.work.route || !this.routeSettled || this.work.role !== "receiver" || this.manifestReceived) throw new ProtocolError("early manifest");
+        const count = this.manifestParts.length + control.files.length;
+        const nameUnits = this.manifestNameUnits + control.files.reduce((units, file) => units + file.name.length, 0);
+        if (count > Math.min(this.work.expectedFiles ?? MAX_MANIFEST_ENTRIES, MAX_MANIFEST_ENTRIES) || nameUnits > MAX_MANIFEST_NAME_UNITS) {
+          throw new ProtocolError("manifest metadata limit");
+        }
+        this.manifestNameUnits = nameUnits;
         this.manifestParts.push(...control.files);
-        if (this.manifestParts.length > (this.work.expectedFiles ?? 2_147_483_647)) throw new ProtocolError("manifest count");
         if (control.final) {
           const files = this.manifestParts; this.manifestParts = [];
           this.manifestReceived = true;

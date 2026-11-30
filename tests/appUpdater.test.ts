@@ -37,9 +37,8 @@ const updaterMock = vi.hoisted(() => {
 const appMock = vi.hoisted(() => ({ quit: vi.fn() }));
 const installerMock = vi.hoisted(() => ({
   verifyDownloadedUpdate: vi.fn(async (_paths: string[], info: { version: string }) => ({ archivePath: "/tmp/LevikVPN-macOS-1.2.8-arm64.zip", version: info.version, sha512: "checksum" })),
-  prepareMacUpdate: vi.fn(async (update: object) => ({ ...update, bundlePath: "/tmp/staging/Levik VPN.app", stagingRoot: "/tmp/staging" })),
+  prepareMacUpdate: vi.fn(async () => undefined),
   launchMacUpdateInstaller: vi.fn(async () => undefined),
-  cleanupPreparedMacUpdate: vi.fn(async () => undefined),
 }));
 
 const systemLanguages = vi.hoisted(() => vi.fn(() => ["ru-RU"]));
@@ -212,27 +211,24 @@ describe("macOS OTA updater", () => {
     expect(updater.snapshot()).toEqual(expect.objectContaining({ status: "error", progress: null }));
   });
 
-  it("cleans staging when the privileged installer cannot be started", async () => {
+  it("keeps the downloaded update available when authorization is cancelled", async () => {
     const updater = new AppUpdater();
     updaterMock.emit("update-available", { version: "1.2.8", files: [] });
     await updater.download();
     installerMock.launchMacUpdateInstaller.mockRejectedValueOnce(new Error("authorization cancelled"));
     await expect(updater.install(async () => undefined, vi.fn())).rejects.toThrow("authorization cancelled");
-    expect(installerMock.cleanupPreparedMacUpdate).toHaveBeenCalledOnce();
+    expect(updater.snapshot()).toEqual(expect.objectContaining({ status: "downloaded", progress: 100 }));
     expect(appMock.quit).not.toHaveBeenCalled();
   });
 
-  it("does not mask the installer failure when staging cleanup also fails", async () => {
+  it("does not request privileged installation when update preflight fails", async () => {
     const updater = new AppUpdater();
-    const cleanupLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
     updaterMock.emit("update-available", { version: "1.2.8", files: [] });
     await updater.download();
-    installerMock.launchMacUpdateInstaller.mockRejectedValueOnce(new Error("installer failed"));
-    installerMock.cleanupPreparedMacUpdate.mockRejectedValueOnce(new Error("cleanup failed"));
+    installerMock.prepareMacUpdate.mockRejectedValueOnce(new Error("invalid archive"));
 
-    await expect(updater.install(async () => undefined, vi.fn())).rejects.toThrow("installer failed");
-    expect(cleanupLog).toHaveBeenCalledWith("Failed to clean prepared macOS update staging", expect.any(Error));
+    await expect(updater.install(async () => undefined, vi.fn())).rejects.toThrow("invalid archive");
+    expect(installerMock.launchMacUpdateInstaller).not.toHaveBeenCalled();
     expect(updater.snapshot()).toEqual(expect.objectContaining({ status: "downloaded", progress: 100 }));
-    cleanupLog.mockRestore();
   });
 });

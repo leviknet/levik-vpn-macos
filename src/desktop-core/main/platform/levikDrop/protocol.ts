@@ -23,6 +23,9 @@ export const MAX_FRAME = 270_336;
 export const MAX_CHUNK = 262_144;
 export const MAX_FILES = 2_147_483_647; // Wire/file-index capacity, not a product quota.
 export const MAX_TOTAL = Number.MAX_SAFE_INTEGER;
+/** Heap budgets for v2 offer metadata, shared with the Android receiver. */
+export const MAX_MANIFEST_ENTRIES = 32_768;
+export const MAX_MANIFEST_NAME_UNITS = 4_194_304;
 /** Bytes the sender keeps in flight beyond the last acknowledgement. */
 export const WINDOW = 8 * 1024 * 1024;
 export const ACK_EVERY = 1024 * 1024;

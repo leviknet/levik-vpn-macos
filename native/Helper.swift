@@ -358,11 +358,11 @@ func firewallRules(group: gid_t, interface: String?, killSwitch: Bool, dns: Bool
     return rules.joined(separator: "\n") + "\n"
 }
 
-func verifiedBundleHash(_ url: URL, expectedVersion: String? = nil) throws -> Data {
+func verifiedBundleIdentity(_ url: URL, expectedVersion: String? = nil, publisher: SecRequirement? = nil) throws -> (hash: Data, team: String?) {
     var code: SecStaticCode?
     try require(SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, "Не удалось проверить приложение")
     guard let code else { throw HelperError("Подпись приложения отсутствует") }
-    try require(SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate), nil) == errSecSuccess, "Файлы приложения изменены. Переустановите Levik VPN.")
+    try require(SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate), publisher) == errSecSuccess, "Файлы или подпись приложения не прошли проверку. Переустановите Levik VPN.")
     var info: CFDictionary?
     try require(SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess, "Ошибка проверки подписи")
     guard let values = info as? [String: Any], values[kSecCodeInfoIdentifier as String] as? String == "com.leviknet.vpn.macos",
@@ -375,10 +375,10 @@ func verifiedBundleHash(_ url: URL, expectedVersion: String? = nil) throws -> Da
             throw HelperError("Версия приложения не совпадает с обновлением")
         }
     }
-    return hash
+    return (hash, values[kSecCodeInfoTeamIdentifier as String] as? String)
 }
 
-func signedBundleHash() throws -> Data { try verifiedBundleHash(bundleURL) }
+func signedBundleHash() throws -> Data { try verifiedBundleIdentity(bundleURL).hash }
 
 func validUpdateVersion(_ value: String) -> Bool {
     value.range(of: "^[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) != nil
@@ -396,13 +396,43 @@ func launchApplication(_ application: URL, uid: uid_t) throws {
     try require(result.0 == 0, "Не удалось перезапустить Levik VPN")
 }
 
-func writeUpdateMarker(_ value: String, to path: String) throws {
-    try Data((value + "\n").utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
-    try require(chmod(path, 0o644) == 0, "Не удалось подтвердить готовность обновления")
+var updateStatusSent = false
+
+func sendUpdateStatus(_ value: String) throws {
+    guard !updateStatusSent else { return }
+    updateStatusSent = true
+    let output = FileHandle.standardOutput
+    defer { try? output.close() }
+    try output.write(contentsOf: Data((value + "\n").utf8))
 }
 
-func installUpdate(parent: pid_t, stagedPath: String, expectedVersion: String, readyPath: String) throws {
+func copyVerifiedUpdateArchive(path: String, to archive: URL, owner: uid_t, expectedHash: Data) throws {
+    let inputDescriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    try require(inputDescriptor >= 0, "Не удалось открыть архив обновления")
+    let input = FileHandle(fileDescriptor: inputDescriptor, closeOnDealloc: true)
+    defer { try? input.close() }
+    var info = stat()
+    try require(fstat(inputDescriptor, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG && info.st_uid == owner && info.st_size > 0 && info.st_size <= 2 * 1024 * 1024 * 1024, "Некорректный файл обновления")
+    let outputDescriptor = open(archive.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+    try require(outputDescriptor >= 0, "Не удалось подготовить архив обновления")
+    let output = FileHandle(fileDescriptor: outputDescriptor, closeOnDealloc: true)
+    defer { try? output.close() }
+    var hash = SHA512()
+    var remaining = info.st_size
+    while remaining > 0 {
+        guard let bytes = try input.read(upToCount: min(Int(remaining), 1024 * 1024)), !bytes.isEmpty else {
+            throw HelperError("Архив обновления изменился")
+        }
+        try output.write(contentsOf: bytes)
+        hash.update(data: bytes)
+        remaining -= off_t(bytes.count)
+    }
+    try require((try input.read(upToCount: 1))?.isEmpty != false && Data(hash.finalize()) == expectedHash, "Контрольная сумма обновления не совпадает")
+}
+
+func installUpdate(parent: pid_t, archivePath: String, expectedVersion: String, sha512: String) throws {
     try require(getuid() == 0 && parent > 1 && validUpdateVersion(expectedVersion), "Некорректный запрос обновления")
+    guard let expectedHash = Data(base64Encoded: sha512), expectedHash.count == SHA512.byteCount else { throw HelperError("Некорректная контрольная сумма обновления") }
     var parentExecutable = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
     try require(proc_pidpath(parent, &parentExecutable, UInt32(parentExecutable.count)) > 0, "Приложение не найдено")
     let currentApplication = bundleURL.standardizedFileURL.resolvingSymlinksInPath()
@@ -412,44 +442,66 @@ func installUpdate(parent: pid_t, stagedPath: String, expectedVersion: String, r
     try require(proc_pidinfo(parent, PROC_PIDTBSDINFO, 0, &parentInfo, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 && parentInfo.pbi_uid != 0, "Некорректный владелец приложения")
     let uid = parentInfo.pbi_uid
     let parentStarted = parentInfo.pbi_start_tvsec
-    guard let account = getpwuid(uid), let homePointer = account.pointee.pw_dir else { throw HelperError("Пользователь приложения не найден") }
-    let allowedRoot = URL(fileURLWithPath: String(cString: homePointer)).appendingPathComponent("Library/Application Support/levik-vpn-macos/update-staging", isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
-    let stagedApplication = URL(fileURLWithPath: stagedPath).standardizedFileURL.resolvingSymlinksInPath()
-    let marker = URL(fileURLWithPath: readyPath).standardizedFileURL
-    try require(stagedApplication.path.hasPrefix(allowedRoot.path + "/") && marker == stagedApplication.deletingLastPathComponent().appendingPathComponent(".installer-ready"), "Некорректный путь обновления")
-    var stagedInfo = stat()
-    try require(lstat(stagedApplication.path, &stagedInfo) == 0 && (stagedInfo.st_mode & S_IFMT) == S_IFDIR && stagedInfo.st_uid == uid, "Небезопасный каталог обновления")
-    let candidate = currentApplication.deletingLastPathComponent().appendingPathComponent(".Levik-VPN-update-\(UUID().uuidString).app")
+    var publisher: SecRequirement?
+    // Legacy ad-hoc installations are still eligible using the HTTPS release
+    // manifest digest. Apple-signed installations also pin the signing team.
+    if let team = try verifiedBundleIdentity(currentApplication).team {
+        try require(team.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil, "Некорректный идентификатор издателя приложения")
+        let requirement = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+        try require(SecRequirementCreateWithString(requirement as CFString, [], &publisher) == errSecSuccess && publisher != nil, "Не удалось проверить издателя приложения")
+    }
+    // /private/var/tmp is sticky. The invoking user cannot replace this
+    // root-owned directory or modify the verified archive or candidate in it.
+    let stage = URL(fileURLWithPath: "/private/var/tmp/levik-update-\(UUID().uuidString)", isDirectory: true)
+    let files = FileManager.default
+    try files.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    var preserveBackup = false
+    defer { if !preserveBackup { try? files.removeItem(at: stage) } }
+    let archive = stage.appendingPathComponent("update.zip")
+    let candidate = stage.appendingPathComponent("Levik VPN.app", isDirectory: true)
+    try copyVerifiedUpdateArchive(path: archivePath, to: archive, owner: uid, expectedHash: expectedHash)
+    let listing = try run("/usr/bin/unzip", ["-Z1", archive.path], timeout: 60)
+    let names = listing.1.split(separator: "\n")
+    try require(listing.0 == 0 && !names.isEmpty && listing.1.utf8.count < 262144 && names.allSatisfy { name in
+        let parts = name.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.first == "Levik VPN.app" && !name.contains("\0") && !parts.contains(".") && !parts.contains("..")
+    }, "Архив обновления содержит небезопасный путь")
+    // Bound extraction writes to staging even when an entry resolves through
+    // a link. The profile only interpolates the root-generated UUID path.
+    let extractionProfile = "(version 1) (allow default) (deny network*) (deny file-write*) (allow file-write* (subpath \"\(stage.path)\"))"
+    let extraction = try run("/usr/bin/sandbox-exec", ["-p", extractionProfile, "/usr/bin/ditto", "-x", "-k", "--noacl", archive.path, stage.path], timeout: 90)
+    try require(extraction.0 == 0, "Не удалось распаковать архив обновления")
+    try files.removeItem(at: archive)
+    var candidateInfo = stat()
+    try require(lstat(candidate.path, &candidateInfo) == 0 && (candidateInfo.st_mode & S_IFMT) == S_IFDIR, "Архив не содержит приложение Levik VPN")
+    // ZIPs may carry the archive builder's ownership. Keep the installed
+    // bundle root-owned and prevent ACLs or group write bits from granting
+    // authority to change verified files after the swap.
+    let ownership = try run("/usr/sbin/chown", ["-R", "-P", "0:0", candidate.path], timeout: 30)
+    let permissions = try run("/bin/chmod", ["-R", "-P", "go-w", candidate.path], timeout: 30)
+    try require(ownership.0 == 0 && permissions.0 == 0, "Не удалось защитить файлы обновления")
+    let identity = try verifiedBundleIdentity(candidate, expectedVersion: expectedVersion, publisher: publisher)
+    var installationInfo = stat()
+    try require(stat(currentApplication.path, &installationInfo) == 0 && installationInfo.st_dev == candidateInfo.st_dev, "Том приложения не поддерживает атомарную установку обновления")
+    func swapApplications() -> Bool {
+        candidate.path.withCString { source in
+            currentApplication.path.withCString { destination in renamex_np(source, destination, UInt32(RENAME_SWAP)) == 0 }
+        }
+    }
     var swapped = false
     do {
-        _ = try verifiedBundleHash(stagedApplication, expectedVersion: expectedVersion)
-        // Copy into the root-owned Applications directory before signalling
-        // readiness. The user-writable staging tree is never trusted again.
-        try FileManager.default.copyItem(at: stagedApplication, to: candidate)
-        _ = try verifiedBundleHash(candidate, expectedVersion: expectedVersion)
-        try writeUpdateMarker("ready", to: marker.path)
+        try sendUpdateStatus("ready")
         let exitDeadline = Date().addingTimeInterval(120)
         while sameProcess(parent, started: parentStarted) && Date() < exitDeadline { Thread.sleep(forTimeInterval: 0.1) }
         try require(!sameProcess(parent, started: parentStarted), "Приложение не завершилось для установки")
-        let result = candidate.path.withCString { source in
-            currentApplication.path.withCString { destination in renamex_np(source, destination, UInt32(RENAME_SWAP)) }
-        }
-        try require(result == 0, "Не удалось атомарно заменить приложение")
+        try require(swapApplications(), "Не удалось атомарно заменить приложение")
         swapped = true
-        _ = try verifiedBundleHash(currentApplication, expectedVersion: expectedVersion)
+        let installed = try verifiedBundleIdentity(currentApplication, expectedVersion: expectedVersion, publisher: publisher)
+        try require(installed.hash == identity.hash, "Установленное приложение отличается от проверенного обновления")
         try launchApplication(currentApplication, uid: uid)
-        try? FileManager.default.removeItem(at: candidate)
-        try? FileManager.default.removeItem(at: stagedApplication.deletingLastPathComponent())
     } catch {
-        if swapped {
-            _ = candidate.path.withCString { source in
-                currentApplication.path.withCString { destination in renamex_np(source, destination, UInt32(RENAME_SWAP)) }
-            }
-        }
-        try? FileManager.default.removeItem(at: candidate)
-        if !sameProcess(parent, started: parentStarted) { try? launchApplication(currentApplication, uid: uid) }
-        let message = (error as? HelperError)?.description ?? "Системный установщик обновления завершился с ошибкой"
-        try? writeUpdateMarker("error\n\(message)", to: marker.path)
+        if swapped { preserveBackup = !swapApplications() }
+        if !preserveBackup && !sameProcess(parent, started: parentStarted) { try? launchApplication(currentApplication, uid: uid) }
         throw error
     }
 }
@@ -1150,11 +1202,12 @@ do {
     else if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--verify-bundle" { _ = try signedBundleHash(); print("Application bundle verified") }
     else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--serve", let parent = Int32(CommandLine.arguments[2]) { try serve(parent: parent) }
     else if CommandLine.arguments.count == 6 && CommandLine.arguments[1] == "--install-update", let parent = Int32(CommandLine.arguments[2]) {
-        try installUpdate(parent: parent, stagedPath: CommandLine.arguments[3], expectedVersion: CommandLine.arguments[4], readyPath: CommandLine.arguments[5])
+        try installUpdate(parent: parent, archivePath: CommandLine.arguments[3], expectedVersion: CommandLine.arguments[4], sha512: CommandLine.arguments[5])
     }
     else { throw HelperError("Unsupported invocation") }
 } catch {
     let message = (error as? HelperError)?.description ?? "Native VPN operation failed"
+    if CommandLine.arguments.dropFirst().first == "--install-update" { try? sendUpdateStatus("error\n\(message)") }
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)
 }

@@ -65,7 +65,8 @@ function parseSource(value: unknown): SourceFile | null {
 function parseTarget(value: unknown): TargetFile | null {
   if (!record(value) || typeof value.name !== "string" || !safeCount(value.size) || !absolute(value.partial)) return null;
   if (value.final !== null && !absolute(value.final)) return null;
-  return { name: value.name, size: value.size, partial: value.partial, final: value.final };
+  if (value.identity !== undefined && (typeof value.identity !== "string" || !/^\d+:\d+:-?\d+$/.test(value.identity))) return null;
+  return { name: value.name, size: value.size, partial: value.partial, final: value.final, ...(value.identity === undefined ? {} : { identity: value.identity }) };
 }
 
 function parseManifest(value: unknown): ManifestFile[] | null {

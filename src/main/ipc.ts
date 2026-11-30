@@ -142,7 +142,10 @@ export function registerIpc(controller: AppController, window: BrowserWindow, lo
   });
   ipcMain.handle(IPC.refreshRemote, () => controller.refreshRemote());
   ipcMain.handle(IPC.refreshDrop, () => controller.refreshDrop());
-  ipcMain.handle(IPC.sendDropFiles, async (_event, deviceId: unknown, paths: unknown) => {
+  ipcMain.handle(IPC.sendDropFiles, async (event, deviceId: unknown, paths: unknown) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) {
+      throw new Error("Недопустимый источник запроса");
+    }
     if (typeof deviceId !== "string" || deviceId.length < 1 || deviceId.length > 160) throw new Error("Некорректное устройство");
     let files: string[];
     if (paths === null) {

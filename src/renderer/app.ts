@@ -87,7 +87,7 @@ const dropUi = mountDropUi({
   icon,
   busy: (id) => dropBusy.has(id),
   sendingTo: () => dropSendingTo,
-  send: (deviceId, paths) => void sendDropFiles(deviceId, paths),
+  send: (deviceId, files) => void sendDropFiles(deviceId, files),
   answer: (transfer, answer) => void dropAction(transfer.id, () => window.levik.answerDrop(transfer.id, answer, transfer.prompt?.code ?? null)),
   control: (id, action) => void dropAction(id, () => window.levik.controlDrop(id, action)),
   showFiles: (id) => void run(() => window.levik.showDropFiles(id)),
@@ -750,12 +750,12 @@ function loadDropIfStale(): void {
   void window.levik.refreshDrop().catch(() => undefined);
 }
 
-async function sendDropFiles(deviceId: string, paths: string[] | null): Promise<void> {
+async function sendDropFiles(deviceId: string, files: File[] | null): Promise<void> {
   if (dropSendingTo) return;
   dropSendingTo = deviceId;
   render();
   try {
-    await window.levik.sendDropFiles(deviceId, paths);
+    await window.levik.sendDropFiles(deviceId, files);
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
   } finally {
