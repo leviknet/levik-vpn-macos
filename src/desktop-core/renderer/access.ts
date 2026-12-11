@@ -34,3 +34,20 @@ export function accessCard(view: AccessView, locale: DesktopLocale, busy: boolea
       <button class="button compact" id="home-diagnosis-button">${en ? "Check connection" : "Проверить подключение"}</button>`}
     </section>`;
 }
+
+export function subscriptionLabel(subscription: { status: string; tariffId?: string; lteStatus?: string }, locale: DesktopLocale): string {
+  const en = locale === "en";
+  switch (subscription.status.toLowerCase()) {
+    case "active":
+      if (subscription.lteStatus === "limited") {
+        return subscription.tariffId === "multi"
+          ? en ? "Regular VPN available · LTE data used up" : "Обычный VPN доступен · пакет LTE исчерпан"
+          : en ? "LTE data used up" : "Пакет LTE исчерпан";
+      }
+      return en ? "Active" : "Активна";
+    case "limited": return en ? "LTE data used up" : "Пакет LTE исчерпан";
+    case "disabled": return en ? "Disabled" : "Отключена";
+    case "expired": return en ? "Expired" : "Срок истёк";
+    default: return en ? "Status unknown" : "Статус неизвестен";
+  }
+}

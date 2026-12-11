@@ -37,6 +37,7 @@ const api: LevikDesktopApi = {
   downloadUpdate: () => ipcRenderer.invoke(IPC.downloadUpdate),
   installUpdate: () => ipcRenderer.invoke(IPC.installUpdate),
   createSupportReport: (includeLog = false) => ipcRenderer.invoke(IPC.createSupportReport, includeLog) as Promise<string>,
+  serviceTrial: (action, id) => ipcRenderer.invoke(IPC.serviceTrial, action, id) as Promise<DiagnosisSummary>,
   cancelDiagnosis: () => ipcRenderer.invoke(IPC.cancelDiagnosis),
   diagnose: (site) => ipcRenderer.invoke(IPC.diagnose, site) as Promise<DiagnosisSummary>,
   applyDiagnosisAction: (action) => ipcRenderer.invoke(IPC.applyDiagnosisAction, action),

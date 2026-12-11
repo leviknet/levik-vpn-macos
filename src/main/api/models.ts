@@ -91,6 +91,8 @@ export interface MobileAccountResponse {
     status: string;
     expireAt?: string | null;
     traffic: { usedBytes: number; limitBytes: number };
+    lteStatus?: string;
+    devicesAvailable?: boolean;
     devices: { used: number; limit: number; items: Array<{ id: string; label: string }> };
     shield?: { supported?: boolean; enabled?: boolean };
     actions?: { renew?: boolean; revokeDevice?: boolean };

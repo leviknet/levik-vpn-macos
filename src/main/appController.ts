@@ -1,6 +1,7 @@
 import { checkSite, routeExplanation, serviceResult } from "../desktop-core/main/platform/serviceCheck";
 import { tryAlternative, repairResult } from "../desktop-core/main/platform/connectionRepair";
-import type { SiteRequest } from "../desktop-core/shared/serviceCheck";
+import { SiteTrial, type SiteTrialContext } from "../desktop-core/main/platform/siteTrial";
+import type { SiteRequest, SiteTrialAction } from "../desktop-core/shared/serviceCheck";
 import { publicIp } from "./vpn/externalPool";
 import { accessView, preferredSubscription } from "../desktop-core/shared/access";
 import { canManualHotSwitch, mainServerSourceKey, selectMain } from "../desktop-core/main/vpn/manualHotSwitch";
@@ -249,6 +250,7 @@ type PersistedSettings = Partial<AppSettings> & {
 export class AppController extends EventEmitter<AppControllerEvents> {
   private readonly secureStore = new SecureStore((name) => this.addLog(`Защищённое хранилище: файл ${name} повреждён и сброшен`));
   private readonly serviceRouteState = new ServiceRouteState(this.secureStore);
+  private readonly routeTrial = new SiteTrial(this.secureStore);
   private readonly xray = new XrayManager();
   private readonly dnsLeakProtection = new DnsLeakProtection();
   private readonly killSwitch = new MacKillSwitch();
@@ -3133,8 +3135,52 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     }
   }
 
+  private trialContext(): SiteTrialContext | null {
+    const token = this.accessToken, subscription = this.profile?.subscriptionId;
+    if (!token || !subscription || this.guestConnection.active) return null;
+    const generation = this.diagnosisGeneration, network = this.protocolHistory.networkKey();
+    const sameSession = () => token === this.accessToken && !this.guestConnection.active;
+    const current = () => sameSession() && generation === this.diagnosisGeneration &&
+      this.profile?.subscriptionId === subscription && network === this.protocolHistory.networkKey();
+    return {
+      token, device: this.identity.deviceId(), locale: this.uiLocale(), sameSession, current,
+      read: () => this.api.serviceRules(token),
+      write: (change) => this.api.serviceRules(token, change),
+      refresh: async () => {
+        if (sameSession() && this.state.status === "connected" && this.xray.isRunning()) await this.applyServiceRoutes();
+      },
+      live: () => {
+        const server = this.activeMainServer();
+        if (!sameSession() || this.state.status !== "connected" || !this.xray.isRunning() || !server || this.state.busy
+          || this.state.settings.splitTunnelMode !== "off" && this.state.settings.splitTunnelProcesses.length
+          || this.state.hotSwitch?.phase === "preparing" || this.xray.serviceRoutes?.mainSelectionCertain === false
+          || server.id.startsWith("external:") || isHomeRoadServer(server.name)) return null;
+        return { policy: this.serviceProfileFor(server).serviceRoutes, status: this.xray.serviceRoutes?.snapshot,
+          country: server.countryCode.toUpperCase() };
+      },
+      check: (site) => checkSite({ site }, publicIp, (url, init) => net.fetch(url, init)),
+    };
+  }
+
+  async serviceTrial(action: SiteTrialAction, id: string): Promise<DiagnosisSummary> {
+    const context = this.trialContext();
+    if (!context || this.diagnosisPromise || this.lastDiagnosis?.summary.trial?.id !== id) {
+      return repairResult("cancelled", this.uiLocale());
+    }
+    const generation = this.diagnosisGeneration;
+    this.diagnosisPromise = this.routeTrial.execute(context, action, id).finally(() => { this.diagnosisPromise = null; });
+    const result = await this.diagnosisPromise;
+    if (generation === this.diagnosisGeneration && context.sameSession()) this.lastDiagnosis = { at: Date.now(), summary: result };
+    return result;
+  }
+
   private async runDiagnosis(site?: SiteRequest): Promise<DiagnosisSummary> {
     if (this.guestConnection.active || !this.accessToken) throw new Error(this.uiText("Войдите в аккаунт", "Sign in first"));
+    const trial = this.trialContext();
+    if (trial && !site) {
+      const previous = await this.routeTrial.resume(trial);
+      if (previous) return previous;
+    }
     const token = this.accessToken, profile = this.profile, network = this.protocolHistory.networkKey();
     const vpn = vpnPhase(this.state.status);
     // Chromium's network stack follows the system's routing and proxy, as the user's apps do.
@@ -3153,6 +3199,10 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       const result = serviceResult(site, selected, report, checks.some((item) => item.ok), this.uiLocale());
       result.route = routeExplanation(site, profile?.serviceRoutes, this.state.serviceRoutes, vpn === "connected",
         this.state.settings.splitTunnelMode !== "off", this.uiLocale());
+      if (trial && site.site !== "custom" && vpn === "connected" && result.verdict === "SITE_FAILED" && checks.some((item) => item.ok)) {
+        const offer = await this.routeTrial.propose(trial, site.site).catch(() => null);
+        if (offer) result.trial = offer;
+      }
       return result;
     }
     const server = this.activeMainServer() ?? this.selectedServer();
@@ -3690,6 +3740,9 @@ function mapAccount(response: MobileAccountResponse): AccountSummary {
       status: item.status,
       expireAt: item.expireAt ?? null,
       traffic: item.traffic,
+      ...(item.tariffId !== undefined && { tariffId: item.tariffId }),
+      ...(item.lteStatus !== undefined && { lteStatus: item.lteStatus }),
+      ...(item.devicesAvailable !== undefined && { devicesAvailable: item.devicesAvailable }),
       devices: item.devices,
       shield: { supported: Boolean(item.shield?.supported), enabled: Boolean(item.shield?.enabled) },
       actions: { renew: Boolean(item.actions?.renew), revokeDevice: Boolean(item.actions?.revokeDevice) },

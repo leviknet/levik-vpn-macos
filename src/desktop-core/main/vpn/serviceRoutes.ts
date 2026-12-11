@@ -55,14 +55,14 @@ export function parseServiceRoutePolicy(value: unknown): ServiceRoutePolicy | un
   return { version: 1, revision: Number(value.revision), fingerprint: value.fingerprint, rules, exits };
 }
 
-function parseTarget(value: Record<string, unknown>): ServiceRouteTarget | null {
+export function parseTarget(value: Record<string, unknown>): ServiceRouteTarget | null {
   const kind = value.kind;
   if (kind === "default" || kind === "direct" || kind === "main") return { kind };
   if (kind === "country" && typeof value.countryCode === "string" && COUNTRY.test(value.countryCode)) return { kind, countryCode: value.countryCode };
   if (kind === "exit" && typeof value.exitId === "string" && ID.test(value.exitId)) return { kind, exitId: value.exitId };
   return null;
 }
-function parseFallback(value: Record<string, unknown>): ServiceRouteFallback | null {
+export function parseFallback(value: Record<string, unknown>): ServiceRouteFallback | null {
   const kind = value.kind;
   if (kind === "block" || kind === "direct" || kind === "main") return { kind };
   if (kind === "country" && typeof value.countryCode === "string" && COUNTRY.test(value.countryCode)) return { kind, countryCode: value.countryCode };

@@ -1,4 +1,4 @@
-import type { SiteRequest } from "../desktop-core/shared/serviceCheck";
+import type { SiteRequest, SiteTrialAction, SiteTrialView } from "../desktop-core/shared/serviceCheck";
 import type { AccessCheck } from "../desktop-core/shared/access";
 import type { HotSwitchSnapshot } from "../desktop-core/shared/hotSwitch";
 import { DESKTOP_IPC } from "../desktop-core/shared/ipc";
@@ -71,6 +71,9 @@ export interface DeviceItem {
 }
 
 export interface SubscriptionSummary {
+  tariffId?: string;
+  lteStatus?: string;
+  devicesAvailable?: boolean;
   uuid: string;
   title: string;
   status: string;
@@ -225,6 +228,7 @@ export function isDiagnosisAction(value: unknown): value is DiagnosisAction {
 
 /** "It's not the VPN": one sentence and at most one button. */
 export interface DiagnosisSummary {
+  trial?: SiteTrialView;
   route?: string;
   /** A stable code for support, such as SERVICE_RESTRICTED. */
   verdict: string;
@@ -313,6 +317,7 @@ export interface LevikDesktopApi {
   /** Checks the network, the VPN and popular services; the support report includes the result. */
   diagnose(site?: SiteRequest): Promise<DiagnosisSummary>;
   cancelDiagnosis(): Promise<void>;
+  serviceTrial(action: SiteTrialAction, id: string): Promise<DiagnosisSummary>;
   applyDiagnosisAction(action: DiagnosisAction): Promise<DiagnosisSummary | void>;
   dismissAnnouncement(id: string): Promise<void>;
   /** Opens the page in the browser, signed in to the same account when possible. */

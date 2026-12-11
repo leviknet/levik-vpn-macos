@@ -55,6 +55,7 @@ export type DiagnosisAction = "retry" | "networkSettings" | "connect" | "bestSer
 
 export interface DiagnosisSummary {
   route?: string;
+  trial?: import("./serviceCheck").SiteTrialView;
   /** A stable code for support, such as SERVICE_RESTRICTED. */
   verdict: string;
   text: string;

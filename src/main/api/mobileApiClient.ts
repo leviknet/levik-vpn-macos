@@ -1,3 +1,4 @@
+import type { RuleWrite } from "../../desktop-core/main/platform/siteTrial";
 import type { DesktopLocale } from "../../desktop-core/shared/locale";
 import { apiErrorMessage } from "../../desktop-core/main/platform/apiLocale";
 import type { ServiceRouteStatus } from "../../shared/serviceRoutes";
@@ -113,7 +114,11 @@ export class MobileApiClient {
   }
 
   account(accessToken: string): Promise<MobileAccountResponse> {
-    return this.request("GET", "/api/mobile/v1/account", null, accessToken);
+    return this.request("GET", "/api/mobile/v1/account", null, accessToken, { "X-Levik-Access-Details": "1" });
+  }
+
+  serviceRules(accessToken: string, change?: RuleWrite): Promise<unknown> {
+    return this.request(change ? "POST" : "GET", "/api/mobile/v1/service-routes", change ?? null, accessToken);
   }
 
   serviceRouteProfile(accessToken: string, subscriptionId: string, endpoint: { address: string; port: number; protocol: string }): Promise<{ ok: true; applicable: boolean; profile?: unknown }> {

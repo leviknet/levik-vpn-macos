@@ -9,6 +9,17 @@ export type KnownSite = keyof typeof CHECK_SITES;
 export type CheckSite = KnownSite | "custom";
 export type SiteRequest = { site: KnownSite } | { site: "custom"; host: string };
 export type SiteStatus = "available" | "limited" | "failed" | "unknown";
+export type SiteTrialAction = "apply" | "undo" | "keep" | "verify";
+export interface SiteTrialView {
+  id: string;
+  site: KnownSite;
+  country: string;
+  state: "offer" | "verified" | "pending";
+}
+
+export function isTrialAction(action: unknown): action is SiteTrialAction {
+  return action === "apply" || action === "undo" || action === "keep" || action === "verify";
+}
 
 export function isKnownSite(value: unknown): value is KnownSite {
   return typeof value === "string" && Object.hasOwn(CHECK_SITES, value);

@@ -31,6 +31,7 @@ export const DESKTOP_IPC = {
   createSupportReport: "levik:create-support-report",
   diagnose: "levik:diagnose",
   cancelDiagnosis: "levik:cancel-diagnosis",
+  serviceTrial: "levik:service-trial",
   applyDiagnosisAction: "levik:apply-diagnosis-action",
   dismissAnnouncement: "levik:dismiss-announcement",
   openCabinet: "levik:open-cabinet",

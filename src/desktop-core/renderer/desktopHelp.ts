@@ -1,12 +1,13 @@
 import type { DesktopLocale } from "../shared/locale";
 import type { DiagnosisAction, DiagnosisSummary } from "../shared/contracts";
-import { CHECK_SITES, isKnownSite, publicHostname, type SiteRequest } from "../shared/serviceCheck";
+import { CHECK_SITES, isKnownSite, publicHostname, type SiteRequest, type SiteTrialAction } from "../shared/serviceCheck";
 import { desktopMessages } from "./locale";
 
 type HelpTarget = "/dashboard/devices" | "/dashboard/subscriptions" | "/dashboard/plans" | "/dashboard/rules" | "/dashboard/support";
 type HelpApi = {
   diagnose(site?: SiteRequest): Promise<DiagnosisSummary>;
   cancelDiagnosis(): Promise<void>;
+  serviceTrial(action: SiteTrialAction, id: string): Promise<DiagnosisSummary>;
   applyDiagnosisAction(action: DiagnosisAction): Promise<DiagnosisSummary | void>;
   createSupportReport(includeLog: boolean): Promise<string>;
   openCabinet(target: HelpTarget): Promise<void>;
@@ -86,12 +87,34 @@ export class DesktopHelp {
       if (action === "networkSettings") this.returnAction = "check";
       else {
         const summary = repaired ?? await this.api.diagnose(site);
-        if (id === this.request) this.result = summary;
+        if (id === this.request) {
+          this.result = summary;
+          if (summary.trial) this.target = summary.trial.site;
+        }
       }
     } catch {
       if (id === this.request) this.feedback = desktopMessages(this.locale()).support.checkFailed;
     } finally {
       if (id === this.request) { this.working = false; this.render(); }
+    }
+  }
+
+  private async tryRoute(action: SiteTrialAction): Promise<void> {
+    const trial = this.result?.trial;
+    if (!trial || this.working || this.creating) return;
+    const request = ++this.request;
+    this.working = true;
+    this.feedback = "";
+    this.render();
+    try {
+      const result = await this.api.serviceTrial(action, trial.id);
+      if (request === this.request) this.result = result;
+    } catch {
+      if (request === this.request) this.feedback = this.t(
+        "Не удалось подтвердить результат. Проверьте правила в кабинете.",
+        "Could not confirm the result. Review your site rules on the website.");
+    } finally {
+      if (request === this.request) { this.working = false; this.render(); }
     }
   }
 
@@ -150,15 +173,28 @@ export class DesktopHelp {
     const body = copy.support;
     const result = this.result;
     const busy = this.working || this.creating;
+    const trial = result?.trial;
+    const awaitingChoice = trial && trial.state !== "offer";
     const button = (id: string, text: string, primary = false) =>
       `<button type="button" class="button compact${primary ? " primary" : ""}" id="${id}" ${busy ? "disabled" : ""}>${escape(text)}</button>`;
     const options = [["", t("Общая проверка", "Connection check")],
       ...Object.entries(CHECK_SITES).map(([id, site]) => [id, site.name]), ["custom", t("Другой сайт", "Other website")]]
       .map(([id, name]) => `<option value="${id}" ${id === this.target ? "selected" : ""}>${name}</option>`).join("");
+    const destination = trial && new Intl.DisplayNames([this.locale()], { type: "region" }).of(trial.country);
+    const trialActions = !trial || this.working ? "" : `<p class="support-dialog-text">${CHECK_SITES[trial.site].name} · ${escape(destination ?? trial.country)}</p>
+      ${trial.state === "offer" ? `
+        <p class="support-dialog-text">${t("Пробное правило сохранится в аккаунте только для этого компьютера. VPN может ненадолго переподключиться. Если проверка не пройдёт, попробуем вернуть прежнее правило.", "A trial rule will sync to your account for this computer only. The VPN may briefly reconnect. If the check fails, we’ll try to restore the previous rule.")}</p>
+        ${button("site-try", t("Применить и проверить", "Apply and check"), true)}`
+        : `<p class="support-dialog-text">${t("Выберите, как поступить с правилом. Отмена доступна в этом приложении 30 минут. Позже изменить правило можно в кабинете.", "Choose what to do with the rule. Undo is available in the app for 30 minutes. Later, edit the rule on the website.")}</p>
+        <div class="toolbar">
+          ${trial.state === "verified" ? button("site-keep", t("Оставить", "Keep"), true) : button("site-verify", t("Проверить применение", "Verify rule"))}
+          ${button("site-undo", t("Вернуть как было", "Restore previous rule"))}
+        </div>`}`;
     const check = `<section class="diagnosis" aria-live="polite" aria-busy="${this.working}">
       <div class="diagnosis-body">
         <p class="diagnosis-text">${this.working ? body.checking : result ? escape(result.text) : t("Повторите проверку.", "Run the check again.")}</p>
         ${result?.route ? `<p class="support-dialog-text">${escape(result.route)}</p>` : ""}
+        ${trialActions}
         ${result?.action === "bestServer" ? `<p class="support-dialog-text">${t("Проверим другой сервер на этом компьютере. Сохранённый выбор останется прежним.", "Try another server on this computer without changing your saved choice.")}</p>` : ""}
         ${result?.action && result.action !== "support" && result.actionLabel ? button("diagnosis-action", result.actionLabel, true) : ""}
         ${result?.verdict === "SITE_AVAILABLE" ? `<div class="toolbar">${button("site-ok", t("Заработало", "It works"))}${button("site-failed", t("Не помогло", "Still not working"))}</div>` : ""}
@@ -170,10 +206,10 @@ export class DesktopHelp {
     </section>
     <div class="check-target">
       <label for="diagnosis-target">${t("Что проверить на этом компьютере?", "What should we check on this computer?")}</label>
-      <select id="diagnosis-target" ${busy ? "disabled" : ""}>${options}</select>
+      <select id="diagnosis-target" ${busy || awaitingChoice ? "disabled" : ""}>${options}</select>
       ${this.target === "custom" ? `<input class="support-link" id="diagnosis-host" aria-label="${t("Домен", "Domain")}" placeholder="example.org" maxlength="253" value="${escape(this.host)}" autocomplete="off" spellcheck="false" ${busy ? "disabled" : ""}>
         <small>${t("Проверим на компьютере. Домен не войдёт в отчёт.", "Checked locally. The domain stays out of the report.")}</small>` : ""}
-      ${button("diagnosis-recheck", result ? body.recheck : t("Проверить", "Check"))}
+      ${awaitingChoice ? "" : button("diagnosis-recheck", result ? body.recheck : t("Проверить", "Check"))}
       ${this.target && result && !["SITE_OUTAGE", "SITE_LIMITED"].includes(result.verdict) ? `<small>${t("В кабинете выберите этот компьютер и нужный сервис. Сохранённое правило синхронизируется с аккаунтом. После применения повторите проверку.", "In your account choose this computer and service. Saved rules sync with your account. Recheck after the rule applies.")}</small>
         ${button("diagnosis-rules", t("Открыть правила", "Open site rules"))}` : ""}
     </div>`;
@@ -216,6 +252,10 @@ export class DesktopHelp {
       } else void this.check(action === "retry" ? undefined : action);
     });
     click("diagnosis-refresh", () => void this.check("refresh"));
+    click("site-try", () => void this.tryRoute("apply"));
+    click("site-keep", () => void this.tryRoute("keep"));
+    click("site-verify", () => void this.tryRoute("verify"));
+    click("site-undo", () => void this.tryRoute("undo"));
     click("diagnosis-recheck", () => void this.check());
     click("diagnosis-devices", () => void this.openPage("/dashboard/devices"));
     click("diagnosis-renew", () => void this.openPage("/dashboard/subscriptions"));
