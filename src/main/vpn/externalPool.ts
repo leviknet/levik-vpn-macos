@@ -5,7 +5,7 @@ export { EXTERNAL_AUTO_ID } from "../../shared/externalPool";
 
 export interface ExternalPool { version: 1; sequence: string; updatedAt: string; servers: TunnelServer[] }
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
-function publicIp(value: unknown): value is string {
+export function publicIp(value: unknown): value is string {
   if (typeof value !== "string") return false;
   if (isIP(value) === 6) {
     const [first, second] = value.split(":").map((part) => Number.parseInt(part || "0", 16));

@@ -67,6 +67,9 @@ describe("remote command parsing", () => {
     const sealed = sealForReply(replyKey, NOTE);
     expect(sealed).not.toContain("note.leviknet");
     expect(openReply(privateKey, sealed)).toBe(NOTE);
+    const versioned = NOTE.replace("#", "#v1.");
+    expect(openReply(privateKey, sealForReply(replyKey, versioned))).toBe(versioned);
+    expect(openReply(privateKey, sealForReply(replyKey, NOTE.replace("#", "#v2.")))).toBeNull();
     expect(openReply(createReplyKey().privateKey, sealed)).toBeNull();
     // Anything other than a note link is not opened.
     expect(openReply(privateKey, sealForReply(replyKey, "https://evil.example/x#y"))).toBeNull();

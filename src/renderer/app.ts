@@ -1,3 +1,6 @@
+import { DesktopHelp } from "../desktop-core/renderer/desktopHelp";
+import { accessCard } from "../desktop-core/renderer/access";
+import { accessView } from "../desktop-core/shared/access";
 import { countrySwitchLabel, serverSwitchLabel, hotSwitchMessages, renderHotSwitchNotice } from "../desktop-core/renderer/serverSwitchUi";
 import { preferredDesktopLocale } from "../desktop-core/shared/locale";
 import { loadingSkeleton } from "../desktop-core/renderer/loading";
@@ -8,8 +11,7 @@ import { desktopFeatureMessages } from "../desktop-core/renderer/featureLocale";
 import { TrafficRates, trafficStatsMarkup, updateTrafficChart, updateTrafficHistory } from "../desktop-core/renderer/traffic";
 import { EXTERNAL_AUTO_ID } from "../shared/externalPool";
 import { renderGuestScreen } from "./guest";
-import type { AppSettings, AppSnapshot, AppTab, DiagnosisAction, DiagnosisSummary, TunnelServer, MacApplication, PendingApproval } from "../shared/contracts";
-import { isDiagnosisAction } from "../shared/contracts";
+import type { AppSettings, AppSnapshot, AppTab, TunnelServer, MacApplication, PendingApproval } from "../shared/contracts";
 import { activeVariant, countryName, groupByCountry, serverProtocolShortLabel, type CountryGroup, type CountryServer } from "../shared/serverGroups";
 import { shouldShowLogin } from "../shared/sessionState";
 import QRCode from "qrcode";
@@ -46,7 +48,6 @@ let approvalRequested = false;
 /** Approvals hidden with "Later"; they stay pending on the server. */
 const hiddenApprovals = new Set<string>();
 let answeringApproval = false;
-let authorizationRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let showProcessDialog = false;
 let processDialogLoading = false;
 let processList: MacApplication[] = [];
@@ -57,10 +58,10 @@ let favoritesOnly = false;
 /** Countries whose servers are open in the server list. */
 const expandedCountries = new Set<string>();
 let devicesSubscriptionId: string | null = null;
-let supportDialog: { creating: boolean; url: string | null } | null = null;
+const help = new DesktopHelp(window.levik, () => desktopLocale, render, SUPPORT_CHAT_URL);
+window.addEventListener("focus", () => void help.returnToApp());
 let homeRoadSaving = false;
 /** "It's not the VPN": checked each time the support dialog opens. */
-let diagnosis: { running: boolean; result: DiagnosisSummary | null } = { running: false, result: null };
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let renderedSnapshotKey: string | null = null;
 /** The device whose remote is open. */
@@ -118,7 +119,7 @@ const keyboard = new KeyboardNavigation(root, (modal) => {
     case "process-dialog-title": closeProcessDialog(); break;
     case "devices-dialog-title": closeDevicesDialog(); break;
     case "remote-dialog-title": closeRemoteDialog(); break;
-    case "support-dialog-title": if (!supportDialog?.creating) closeSupportDialog(); break;
+    case "support-dialog-title": help.close(); break;
   }
 });
 let eventBindings = new AbortController();
@@ -152,6 +153,7 @@ window.levik.onNavigate((tab) => {
 });
 
 window.levik.onSnapshot((snapshot) => {
+  if (!snapshot.sessionAvailable || snapshot.guest) help.close(true);
   if (snapshot.status !== state?.status || snapshot.sessionStartedAt !== state?.sessionStartedAt) trafficRates.sample(snapshot, performance.now());
   state = snapshot;
   if (loginWaiting && snapshot.loginPending) loginSeenPending = true;
@@ -240,7 +242,7 @@ function renderContent(preserveScroll: boolean): void {
     </div>
     ${showProcessDialog ? renderProcessDialog() : ""}
     ${devicesSubscriptionId ? renderDevicesDialog(devicesSubscriptionId) : ""}
-    ${supportDialog ? renderSupportDialog(supportDialog) : ""}
+    ${renderSupportDialog()}
     ${remoteDeviceId ? renderRemoteDialog(remoteDeviceId) : ""}
     ${renderApprovalDialog()}`);
   bindCommonEvents();
@@ -350,6 +352,8 @@ function renderPage(): string {
 
 function renderHome(): string {
   if (!state) return "";
+  const access = accessView(state);
+  if (access) return accessCard(access, desktopLocale, state.busy);
   const home = copy.home;
   const connected = state.status === "connected";
   const transitional = ["connecting", "disconnecting", "reconnecting"].includes(state.status);
@@ -372,7 +376,7 @@ function renderHome(): string {
         </label>
         <div class="connection-detail">${escapeHtml(state.hotSwitch?.phase === "uncertain" ? hotCopy.routeIndeterminateDetail : state.statusDetail ?? home.connectHint)}</div>
         ${state.pauseUntil ? `<p class="connection-detail">${home.paused} ${escapeHtml(new Intl.DateTimeFormat(desktopLocale, { hour: "2-digit", minute: "2-digit" }).format(state.pauseUntil))}</p>` : ""}
-        ${state.status === "error" ? `<button class="button compact" id="home-diagnosis-button">${home.diagnose}</button>` : ""}
+        <button class="button compact" id="home-diagnosis-button">${desktopLocale === "en" ? "Check connection" : "Проверить подключение"}</button>
         ${externalPoolProgress()}
         ${renderHotSwitchNotice(state, desktopLocale, escapeHtml)}
       </section>
@@ -1066,35 +1070,17 @@ function bindApprovalDialog(): void {
   });
 }
 
-function renderSupportDialog(dialog: { creating: boolean; url: string | null }): string {
-  const content = dialog.url
-    ? `<p class="support-dialog-text">${copy.support.copied}</p>
-      <label class="support-link-label" for="support-link">${copy.support.link}</label>
-      <div class="support-link-row"><input class="support-link" id="support-link" type="text" readonly value="${escapeAttribute(dialog.url)}" /><button class="button" id="copy-support-link">${icon("check")} ${copy.support.copy}</button></div>`
-    : `<p class="support-dialog-text">${copy.support.contents}</p>
-      <p class="support-dialog-text">${copy.support.privacy}</p>`;
-  const subscription = state?.account?.subscriptions.find((item) => item.uuid === state?.selectedSubscriptionId);
-  const expired = subscription?.expireAt && Date.parse(subscription.expireAt) <= Date.now();
-  const full = subscription && subscription.devices.limit > 0 && subscription.devices.used >= subscription.devices.limit;
-  const shortcuts = dialog.url || (!expired && !full) ? "" : `<div class="toolbar">
-    ${full ? `<button class="button compact" id="diagnosis-devices">${copy.support.freeSlot}</button>` : ""}
-    ${expired && subscription?.actions.renew ? `<button class="button compact" id="diagnosis-renew">${copy.support.renew}</button>` : ""}
-  </div>`;
-  const check = dialog.url ? "" : renderDiagnosis() + shortcuts;
-  const actions = dialog.url
-    ? `<span class="dialog-spacer"></span><button class="button" id="close-support-dialog-footer">${copy.settings.close}</button><button class="button primary" id="open-support-chat">${icon("external")} ${copy.support.openChat}</button>`
-    : `<button class="button" id="support-without-report">${icon("external")} ${copy.support.withoutReport}</button><span class="dialog-spacer"></span><button class="button primary" id="create-support-report" ${dialog.creating ? "disabled" : ""}>${dialog.creating ? `<span class="spinner"></span> ${copy.support.building}` : `${icon("support")} ${copy.support.create}`}</button>`;
-  return `<div class="dialog-backdrop" id="support-dialog-backdrop"><section class="process-dialog support-dialog card" role="dialog" aria-modal="true" aria-labelledby="support-dialog-title"><header class="dialog-header"><div><h2 id="support-dialog-title">${copy.support.title}</h2><p>${copy.support.chat}</p></div><button class="button icon-button" id="close-support-dialog" aria-label="${copy.settings.close}">${icon("close")}</button></header><div class="support-dialog-body">${check}${content}</div><footer class="dialog-actions">${actions}</footer></section></div>`;
-}
-
-function renderDiagnosis(): string {
-  const { running, result } = diagnosis;
-  const body = running || !result
-    ? `<p class="diagnosis-text"><span class="spinner small"></span> ${copy.support.checking}</p>`
-    : `<p class="diagnosis-text">${escapeHtml(result.text)}</p>${result.action && result.action !== "support" && result.actionLabel
-      ? `<button class="button" id="diagnosis-action" data-diagnosis-action="${escapeAttribute(result.action)}">${escapeHtml(result.actionLabel)}</button>`
-      : ""}${result.action === "retry" ? "" : `<button class="button compact" id="diagnosis-recheck">${copy.support.recheck}</button>`}`;
-  return `<section class="diagnosis" aria-live="polite" aria-busy="${running}"><span class="diagnosis-icon">${icon("pulse")}</span><div class="diagnosis-body">${body}</div></section>`;
+function renderSupportDialog(): string {
+  if (!state) return "";
+  const subscription = state.account?.subscriptions.find((item) => item.uuid === state?.selectedSubscriptionId);
+  const view = accessView(state);
+  return help.markup({
+    version: state.appVersion,
+    expired: view === "renew" || Boolean(subscription?.expireAt && Date.parse(subscription.expireAt) <= Date.now()),
+    full: view === "deviceLimit" || Boolean(subscription && subscription.devices.limit > 0 && subscription.devices.used >= subscription.devices.limit),
+    limited: view === "limited" || subscription?.status.toLowerCase() === "limited",
+    canRetry: view === "accountError" || view === "profileError" || view === "plans" || view === "trial",
+  });
 }
 
 function switchSetting(name: string, help: string, key: keyof AppSettings, enabled: boolean): string {
@@ -1125,6 +1111,14 @@ function bindCommonEvents(): void {
 }
 
 function bindPageEvents(): void {
+  listen(document.getElementById("access-retry"), "click", () => void run(() => window.levik.refreshAccount()));
+  listen(document.getElementById("access-action"), "click", () => {
+    const view = state && accessView(state);
+    if (!view) return;
+    const target = view === "trial" ? "/dashboard" : view === "deviceLimit" ? "/dashboard/devices"
+      : view === "renew" || view === "disabled" ? "/dashboard/subscriptions" : "/dashboard/plans";
+    void run(() => window.levik.openCabinet(target));
+  });
   const advanced = document.querySelector<HTMLDetailsElement>("#advanced-settings");
   listen(advanced, "toggle", () => { if (advanced) advancedSettingsOpen = advanced.open; });
   listen(document.getElementById("dismiss-update-news"), "click", () => { updateNewsDismissed = true; render(); });
@@ -1302,33 +1296,7 @@ function bindPageEvents(): void {
     if (state?.update.status === "available") return window.levik.downloadUpdate();
     return window.levik.checkForUpdates();
   }));
-  listen(document.getElementById("support-button"), "click", () => {
-    supportDialog = { creating: false, url: null };
-    render();
-    void runDiagnosis();
-  });
-  listen(document.getElementById("home-diagnosis-button"), "click", () => { supportDialog = { creating: false, url: null }; render(); void runDiagnosis(); });
-  listen(document.getElementById("diagnosis-devices"), "click", () => void run(() => window.levik.openCabinet("/dashboard/devices")));
-  listen(document.getElementById("diagnosis-renew"), "click", () => void run(() => window.levik.openCabinet("/dashboard/subscriptions")));
-  listen(document.getElementById("diagnosis-recheck"), "click", () => void runDiagnosis());
-  const diagnosisButton = document.getElementById("diagnosis-action");
-  listen(diagnosisButton, "click", () => {
-    const action = diagnosisButton?.dataset.diagnosisAction;
-    if (isDiagnosisAction(action)) void applyDiagnosisAction(action);
-  });
-  listen(document.getElementById("close-support-dialog"), "click", closeSupportDialog);
-  listen(document.getElementById("close-support-dialog-footer"), "click", closeSupportDialog);
-  listen(document.getElementById("support-dialog-backdrop"), "click", (event) => {
-    if (event.target === event.currentTarget && !supportDialog?.creating) closeSupportDialog();
-  });
-  listen(document.getElementById("support-without-report"), "click", () => run(() => window.levik.openExternal(SUPPORT_CHAT_URL)));
-  listen(document.getElementById("open-support-chat"), "click", () => run(() => window.levik.openExternal(SUPPORT_CHAT_URL)));
-  listen(document.getElementById("create-support-report"), "click", () => void createSupportReport());
-  listen(document.getElementById("support-link"), "focus", (event) => (event.target as HTMLInputElement).select());
-  listen(document.getElementById("copy-support-link"), "click", () => {
-    const url = supportDialog?.url;
-    if (url) void run(() => navigator.clipboard.writeText(url));
-  });
+  help.bind(eventBindings.signal);
   listen(document.getElementById("logout-button"), "click", () => {
     if (confirm(copy.profile.signOutConfirm)) void run(() => window.levik.logout());
   });
@@ -1351,15 +1319,6 @@ async function beginLogin(mode: "browser" | "qr"): Promise<void> {
       ? await QRCode.toString(challenge.verificationUri, { type: "svg", width: 232, margin: 1 })
       : null;
     render();
-    if (mode === "browser" && authorizationRetryTimer) clearTimeout(authorizationRetryTimer);
-    // The user's other apps were asked: the browser opens only on request.
-    if (mode === "browser" && !approvalRequested) {
-      authorizationRetryTimer = setTimeout(() => {
-        if (state && shouldShowLogin(state) && loginWaiting && authorizationUri) {
-          void run(() => window.levik.openExternal(authorizationUri as string));
-        }
-      }, 7_500);
-    }
   } catch (error) {
     clearLoginWaiting();
     render();
@@ -1376,8 +1335,6 @@ function clearLoginWaiting(): void {
   authorizationTelegramUri = null;
   approvalRequested = false;
   loginSeenPending = false;
-  if (authorizationRetryTimer) clearTimeout(authorizationRetryTimer);
-  authorizationRetryTimer = null;
 }
 
 async function openProcessDialog(): Promise<void> {
@@ -1411,20 +1368,6 @@ function closeProcessDialog(): void {
   render();
 }
 
-async function createSupportReport(): Promise<void> {
-  if (!supportDialog || supportDialog.creating) return;
-  supportDialog = { creating: true, url: null };
-  render();
-  try {
-    const url = await window.levik.createSupportReport();
-    if (supportDialog) supportDialog = { creating: false, url };
-  } catch (error) {
-    if (supportDialog) supportDialog = { creating: false, url: null };
-    showToast(error instanceof Error ? error.message : String(error));
-  }
-  render();
-}
-
 async function toggleHomeRoad(): Promise<void> {
   const road = state?.homeRoad;
   if (!road || homeRoadSaving) return;
@@ -1436,34 +1379,6 @@ async function toggleHomeRoad(): Promise<void> {
     homeRoadSaving = false;
     render();
   }
-}
-
-async function runDiagnosis(): Promise<void> {
-  if (diagnosis.running) return;
-  diagnosis = { running: true, result: null };
-  render();
-  try {
-    diagnosis = { running: false, result: await window.levik.diagnose() };
-  } catch {
-    diagnosis = {
-      running: false,
-      result: { verdict: "FAILED", text: copy.support.checkFailed, action: null, actionLabel: null },
-    };
-  }
-  render();
-}
-
-async function applyDiagnosisAction(action: DiagnosisAction): Promise<void> {
-  if (action === "retry") return runDiagnosis();
-  if (action === "support") return createSupportReport();
-  // Connecting or switching shows on the main screen; the settings open beside the dialog.
-  if (action !== "networkSettings") closeSupportDialog();
-  await run(() => window.levik.applyDiagnosisAction(action));
-}
-
-function closeSupportDialog(): void {
-  supportDialog = null;
-  render();
 }
 
 function closeDevicesDialog(): void {

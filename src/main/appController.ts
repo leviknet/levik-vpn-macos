@@ -1,3 +1,8 @@
+import { checkSite, routeExplanation, serviceResult } from "../desktop-core/main/platform/serviceCheck";
+import { tryAlternative, repairResult } from "../desktop-core/main/platform/connectionRepair";
+import type { SiteRequest } from "../desktop-core/shared/serviceCheck";
+import { publicIp } from "./vpn/externalPool";
+import { accessView, preferredSubscription } from "../desktop-core/shared/access";
 import { canManualHotSwitch, mainServerSourceKey, selectMain } from "../desktop-core/main/vpn/manualHotSwitch";
 import { GuestConnection } from "./vpn/guestConnection";
 import { guestInterface, parseGuestInvitation } from "./vpn/guestSession";
@@ -327,6 +332,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   /** Account rule checks run one at a time, so one change reconnects once. */
   private accountRulesRun: Promise<void> = Promise.resolve();
   private diagnosisPromise: Promise<DiagnosisSummary> | null = null;
+  private diagnosisGeneration = 0;
+  private repairTarget: string | null = null;
+  private repairAllowed: (() => boolean) | null = null;
   private lastDiagnosis: { at: number; summary: DiagnosisSummary } | null = null;
   private killSwitchHealthTimer: ReturnType<typeof setInterval> | null = null;
   private killSwitchHealthCheckRunning = false;
@@ -699,31 +707,45 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     await this.clearLocalSession(null);
   }
 
+  private accessRequest = 0;
+  private refreshOnReturn = false;
+
   async refreshAccount(showBusy = true): Promise<void> {
     if (this.guestConnection.active) return;
     const token = this.accessToken;
-    if (showBusy) this.patch({ busy: true });
+    if (!showBusy && this.state.busy) return;
+    const request = ++this.accessRequest;
+    const current = () => this.accessRequest === request && !this.guestConnection.active && this.accessToken === token;
+    const canUseCache = this.hasReusableProfile();
+    if (showBusy) this.patch({ busy: true, ...(!canUseCache ? { accessCheck: "loading" } : {}) });
+    let loaded = false;
     try {
       const response = await this.withSession((token) => this.api.account(token));
-      if (this.guestConnection.active || this.accessToken !== token) return;
+      if (!current()) return;
       const account = mapAccount(response);
-      const preferred = this.state.selectedSubscriptionId;
-      const subscriptionId = account.subscriptions.some((item) => item.uuid === preferred)
-        ? preferred
-        : account.subscriptions.find((item) => item.status.toLowerCase() === "active")?.uuid
-          ?? account.subscriptions[0]?.uuid
-          ?? null;
+      const subscriptionId = preferredSubscription(account.subscriptions, this.state.selectedSubscriptionId);
+      loaded = true;
       if (!showBusy && ["connecting", "reconnecting", "disconnecting"].includes(this.state.status)) {
         this.patch({ account });
         return;
       }
-      this.patch({ account, selectedSubscriptionId: subscriptionId });
+      const selected = account.subscriptions.find((item) => item.uuid === subscriptionId);
+      const loadProfile = selected?.status.toLowerCase() === "active" && (!selected.expireAt || Date.parse(selected.expireAt) > Date.now());
+      this.patch({ account, selectedSubscriptionId: subscriptionId, accessCheck: loadProfile && (!canUseCache ||
+        subscriptionId !== this.state.selectedSubscriptionId) ? "loading" : "ready",
+        ...(this.state.status === "disconnected" && this.state.accessCheck === "loading" ? { statusDetail: null } : {}) });
       this.lastAccountCheckAt = Date.now();
       void this.syncSettingsNow();
       void this.checkExpiry();
-      if (subscriptionId) await this.loadTunnelProfile(subscriptionId, !showBusy);
+      if (subscriptionId && loadProfile) await this.loadTunnelProfile(subscriptionId, !showBusy);
+      if (current()) this.patch({ accessCheck: "ready" });
+    } catch (error) {
+      if (current()) this.patch({ accessCheck: this.hasReusableProfile() ? "ready" : !loaded ? "accountError"
+        : error instanceof MobileApiError && error.code === "device_limit_reached" ? "deviceLimit" : "profileError" });
+      throw error;
     } finally {
-      if (showBusy && !this.guestConnection.active) this.patch({ busy: false });
+      if (showBusy && request === this.accessRequest && !this.guestConnection.active
+        && (this.accessToken === token || !this.accessToken)) this.patch({ busy: false });
     }
   }
 
@@ -735,11 +757,15 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     }
     const reconnect = this.xray.isRunning();
     if (reconnect) await this.stopTunnelForReplacement();
-    this.patch({ selectedSubscriptionId: subscriptionId, busy: true });
+    ++this.accessRequest;
+    this.patch({ selectedSubscriptionId: subscriptionId, busy: true, accessCheck: "loading" });
     try {
       await this.loadTunnelProfile(subscriptionId);
+      this.patch({ accessCheck: "ready" });
       if (reconnect) await this.connect();
     } catch (error) {
+      this.patch({ accessCheck: this.hasReusableProfile() ? "ready" :
+        error instanceof MobileApiError && error.code === "device_limit_reached" ? "deviceLimit" : "profileError" });
       if (reconnect) this.patch({ status: "error", statusDetail: messageOf(error), sessionStartedAt: null });
       throw error;
     } finally {
@@ -1251,28 +1277,49 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   /** A one-time encrypted note with the state and the redacted log, for support. */
-  async createSupportReport(): Promise<string> {
-    const log = (await this.diskLog?.read(MAX_SUPPORT_NOTE_BYTES)) ?? "";
+  async createSupportReport(includeLog = false): Promise<string> {
+    const log = includeLog ? (await this.diskLog?.read(MAX_SUPPORT_NOTE_BYTES)) ?? "" : "";
     const now = new Date();
     const diagnosis = this.lastDiagnosis && now.getTime() - this.lastDiagnosis.at < DIAGNOSIS_REPORT_MS ? this.lastDiagnosis.summary : null;
     const report = supportReportText(this.state, { system: `macOS ${macosVersion()} (${process.arch})`, now, diagnosis });
-    return createSupportNote(supportNoteText(report, log));
+    const brief = ["Levik VPN · " + process.platform + " " + this.state.appVersion, this.state.status,
+      ...(diagnosis ? [diagnosis.verdict + " · " + diagnosis.text] : [])].join("\n");
+    return createSupportNote(includeLog ? supportNoteText(report, log) : brief);
   }
 
   /** "It's not the VPN": one sentence for the support dialog, docs/app-platform.md "Diagnosis". */
-  diagnose(): Promise<DiagnosisSummary> {
-    this.diagnosisPromise ??= this.runDiagnosis().finally(() => { this.diagnosisPromise = null; });
+  diagnose(site?: SiteRequest): Promise<DiagnosisSummary> {
+    if (this.diagnosisPromise) throw new Error(this.uiText("Проверка уже идёт", "A check is already running"));
+    const generation = ++this.diagnosisGeneration;
+    this.repairAllowed = null;
+    this.lastDiagnosis = null;
+    this.diagnosisPromise = this.runDiagnosis(site).then((summary) => {
+      if (generation !== this.diagnosisGeneration) return repairResult("cancelled", this.uiLocale());
+      this.lastDiagnosis = { at: Date.now(), summary };
+      return summary;
+    }).finally(() => { this.diagnosisPromise = null; });
     return this.diagnosisPromise;
   }
 
-  async applyDiagnosisAction(action: DiagnosisAction): Promise<void> {
+  cancelDiagnosis(): void {
+    this.diagnosisGeneration++;
+    this.repairAllowed = null;
+  }
+
+  async applyDiagnosisAction(action: DiagnosisAction): Promise<DiagnosisSummary | void> {
     switch (action) {
       case "connect":
         await this.connect("user");
         return;
-      case "bestServer":
-        await this.useBestServer();
-        return;
+      case "bestServer": {
+        if (this.diagnosisPromise || !this.repairAllowed?.() || this.lastDiagnosis?.summary.action !== "bestServer"
+          || Date.now() - this.lastDiagnosis.at >= DIAGNOSIS_REPORT_MS) return repairResult("cancelled", this.uiLocale());
+        const generation = ++this.diagnosisGeneration;
+        this.diagnosisPromise = this.tryRepair(generation).finally(() => { this.diagnosisPromise = null; });
+        const summary = await this.diagnosisPromise;
+        if (generation === this.diagnosisGeneration) this.lastDiagnosis = { at: Date.now(), summary };
+        return summary;
+      }
       case "servers":
         this.emit("navigate", "servers");
         return;
@@ -1290,6 +1337,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   /** A signed-in link to the website; the plain page when the app cannot sign in. */
   async cabinetUrl(target: CabinetTarget): Promise<string> {
+    if (target === "/dashboard" || target === "/dashboard/plans" || target === "/dashboard/subscriptions" || target === "/dashboard/devices") {
+      this.refreshOnReturn = accessView(this.state) !== null;
+    }
     if (!this.accessToken) return cabinetFallbackUrl(target);
     try {
       const response = await this.withSession((token) => this.api.webHandoff(token, target));
@@ -1301,9 +1351,14 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     return cabinetFallbackUrl(target);
   }
 
+  returnedFromCabinet(): void {
+    if (this.refreshOnReturn && !this.state.busy) this.handleDeepLink("home");
+  }
+
   /** levik://open from the website, usually after a payment. */
   handleDeepLink(tab: AppTab): void {
-    this.emit("navigate", tab);
+    this.refreshOnReturn = false;
+    this.emit("navigate", accessView(this.state) ? "home" : tab);
     const now = Date.now();
     if (!this.accessToken || this.state.busy || now - this.lastLinkRefreshAt < LINK_REFRESH_INTERVAL_MS) return;
     this.lastLinkRefreshAt = now;
@@ -1477,7 +1532,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     this.accessToken = accessToken;
     await this.secureStore.put("access_token", Buffer.from(accessToken));
     if (isAccountHint(accountHint)) await this.secureStore.put("account_hint", Buffer.from(accountHint));
-    this.patch({ sessionAvailable: true });
+    this.patch({ sessionAvailable: true, accessCheck: "loading", statusDetail: this.uiText("Проверяем доступ…", "Checking access…") });
     this.startLiveEvents();
     try {
       await this.refreshAccount();
@@ -1486,7 +1541,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       this.addLog(`Синхронизация аккаунта: ${messageOf(error)}`);
     }
     this.refreshHomeRoadSoon();
-    this.patch({ statusDetail: this.uiText("Вход выполнен", "Signed in.") });
+    this.patch({ statusDetail: this.state.accessCheck === "accountError"
+      ? this.uiText("Вход выполнен. Не удалось загрузить подписки", "Signed in. Could not load subscriptions.")
+      : this.state.accessCheck === "profileError" || this.state.accessCheck === "deviceLimit" ? null : this.uiText("Вход выполнен", "Signed in.") });
   }
 
   private async loadTunnelProfile(subscriptionId: string, background = false): Promise<void> {
@@ -2659,6 +2716,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       this.secureStore.remove("selected_server"),
       this.secureStore.remove("settings_sync"),
     ]);
+    this.cancelDiagnosis();
+    this.lastDiagnosis = null;
+    this.refreshOnReturn = false;
     this.patch({
       settingsSyncedAt: null,
       pendingApprovals: [],
@@ -2666,6 +2726,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       loginPending: false,
       sessionAvailable: false,
       account: null,
+      accessCheck: "ready",
       servers: [],
       serverLatencies: {},
       selectedServerId: null,
@@ -3056,17 +3117,29 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     }
   }
 
-  private async runDiagnosis(): Promise<DiagnosisSummary> {
+  private async runDiagnosis(site?: SiteRequest): Promise<DiagnosisSummary> {
+    if (this.guestConnection.active || !this.accessToken) throw new Error(this.uiText("Войдите в аккаунт", "Sign in first"));
+    const token = this.accessToken, profile = this.profile, network = this.protocolHistory.networkKey();
     const vpn = vpnPhase(this.state.status);
     // Chromium's network stack follows the system's routing and proxy, as the user's apps do.
     const viaSystem = (url: string, init: RequestInit) => net.fetch(url, init);
     const online = net.isOnline();
-    const [checks, captive, raw] = await Promise.all([
+    const [checks, captive, raw, selected] = await Promise.all([
       online ? checkServices(viaSystem) : Promise.resolve([]),
       online && vpn === "off" ? captivePortal(viaSystem, CAPTIVE_PROBE) : Promise.resolve(false),
       online ? this.remoteConfig.diagnose().catch(() => null) : Promise.resolve(null),
+      site && online ? checkSite(site, publicIp, viaSystem) : null,
     ]);
-    const server = this.selectedServer();
+    if (token !== this.accessToken || profile !== this.profile || network !== this.protocolHistory.networkKey()
+      || vpn !== vpnPhase(this.state.status) || this.guestConnection.active) return repairResult("cancelled", this.uiLocale());
+    const report = parseDiagnoseReport(raw);
+    if (site && selected && !captive) {
+      const result = serviceResult(site, selected, report, checks.some((item) => item.ok), this.uiLocale());
+      result.route = routeExplanation(site, profile?.serviceRoutes, this.state.serviceRoutes, vpn === "connected",
+        this.state.settings.splitTunnelMode !== "off", this.uiLocale());
+      return result;
+    }
+    const server = this.activeMainServer() ?? this.selectedServer();
     const verdict = diagnosisVerdict({
       network: !online ? "none" : captive ? "captive" : "ok",
       cellular: false,
@@ -3076,23 +3149,57 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       protocol: server ? protocolOf(server) : null,
       failingServices: checks.filter((item) => !item.ok).map((item) => item.slug),
       anyServiceWorks: checks.some((item) => item.ok),
-      report: parseDiagnoseReport(raw),
+      report,
       now: Date.now(),
     });
     const summary = diagnosisSummary(verdict, { networkSettings: true, locale: this.uiLocale() });
-    this.lastDiagnosis = { at: Date.now(), summary };
+    if (summary.action === "bestServer" && (site || vpn !== "connected")) {
+      summary.action = "servers";
+      summary.actionLabel = this.uiText("Выбрать сервер", "Choose a server");
+    }
+    if (summary.action === "connect" && accessView(this.state)) {
+      summary.action = null;
+      summary.actionLabel = null;
+      summary.text = this.uiText("Проверьте доступ к подписке на главном экране.", "Check subscription access on the home screen.");
+    }
+    if (summary.action === "bestServer") {
+      const currentId = this.activeMainServer()?.id;
+      this.repairAllowed = () => token === this.accessToken && profile === this.profile
+        && network === this.protocolHistory.networkKey() && currentId === this.activeMainServer()?.id;
+    }
     this.addLog(`Диагностика: ${summary.verdict}`);
     return summary;
   }
 
-  /** To the fastest server other than the current one; connects when the VPN is off. */
-  private async useBestServer(): Promise<void> {
-    const current = this.selectedServer();
-    await this.pingServers();
-    const others = this.state.servers.filter((item) => item.id !== current?.id);
-    const target = this.bestServer(others.length ? others : this.state.servers);
-    if (target && target.id !== this.state.selectedServerId) await this.selectServer(target.id);
-    if (!this.xray.isRunning()) await this.connect("user");
+  private async tryRepair(generation: number): Promise<DiagnosisSummary> {
+    const locale = this.uiLocale();
+    const routes = this.xray.serviceRoutes;
+    const profile = this.profile, config = this.lastConfig, token = this.accessToken;
+    const network = this.protocolHistory.networkKey(), intent = this.connectionIntent, selection = this.manualSelection;
+    const automatic = this.state.settings.automaticServer;
+    const ownsSession = () => this.connectionIntent === intent && this.manualSelection === selection
+      && this.state.settings.automaticServer === automatic && this.state.status === "connected"
+      && this.xray.isRunning() && this.xray.serviceRoutes === routes && this.lastConfig === config
+      && this.accessToken === token && !this.guestConnection.active;
+    const current = () => ownsSession() && this.profile === profile && generation === this.diagnosisGeneration
+      && this.protocolHistory.networkKey() === network;
+    if (!token || !profile || !routes?.mainSelectionCertain || !routes.mainServerId || this.state.busy
+      || this.state.hotSwitch?.phase === "preparing" || !current()) return repairResult("none", locale);
+    const target = this.bestServer(this.state.servers.filter((item) =>
+      item.id !== routes.mainServerId && !isHomeRoadServer(item.name) && this.canManualHotSwitch(item.id)));
+    if (!target) return repairResult("none", locale);
+    this.repairTarget = target.id;
+    try {
+      return await tryAlternative({
+        routes, id: target.id, current, locale, canRestoreAuto: () => automatic && ownsSession(),
+        test: async () => {
+          const checks = await checkServices((url, init) => net.fetch(url, init));
+          return checks.some((item) => item.ok);
+        },
+      });
+    } finally {
+      this.repairTarget = null;
+    }
   }
 
   private bestServer(servers: TunnelServer[], preferSni = false): TunnelServer | null {
@@ -3167,7 +3274,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     const changed = update.switched && this.state.selectedServerId !== server.id;
     if (changed) {
       this.state.selectedServerId = server.id;
-      void this.secureStore.put("selected_server", Buffer.from(server.id)).catch(() => {});
+      if (this.repairTarget !== server.id) void this.secureStore.put("selected_server", Buffer.from(server.id)).catch(() => {});
       this.addLog(`Smart Auto: новые соединения направлены через ${server.name}`);
     }
     this.patch({ serverLatencies: this.displayedRouteLatencies(this.endpointLatencies),
@@ -3560,6 +3667,7 @@ function serializeSettings(settings: AppSettings): AppSettings & { settingsSchem
 function mapAccount(response: MobileAccountResponse): AccountSummary {
   return {
     userLabel: response.user.userLabel,
+    trialEligible: response.trial?.eligible === true,
     subscriptions: response.subscriptions.map((item) => ({
       uuid: item.uuid,
       title: item.title,

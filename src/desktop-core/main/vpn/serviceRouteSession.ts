@@ -138,7 +138,7 @@ export class ServiceRouteSession {
 
   /** Manual intent shares the exact same main-write queue as Auto. Verification
    * uses the installed candidate's private proxy; it never starts another core. */
-  async selectMain(serverId: string): Promise<MainSwitchResult> {
+  async selectMain(serverId: string, verify?: () => Promise<boolean>): Promise<MainSwitchResult> {
     this.cancelManualSelection();
     if (!this.canSelectMain(serverId)) return { status: "unsupported" };
     const request = this.manualEpoch, generation = this.generation;
@@ -161,7 +161,7 @@ export class ServiceRouteSession {
       if (!valid()) return { status: "cancelled" };
       await this.enqueueMain(generation, async () => {
         if (!valid()) throw new MainSelectionCancelled();
-        await this.commitMain(candidate, generation, valid, () => valid(), abort.signal);
+        await this.commitMain(candidate, generation, valid, () => valid(), abort.signal, verify);
       });
       return valid() ? { status: "applied", serverId } : { status: "cancelled" };
     } catch (error) {
@@ -184,7 +184,8 @@ export class ServiceRouteSession {
 
   /** An RPC failure may mean applied-but-no-ACK. Only an acknowledged
    * compensating write plus policy reconciliation proves the old target. */
-  private async commitMain(target: LiveAutoCandidate, generation: number, valid: () => boolean, publish: () => boolean, signal?: AbortSignal): Promise<void> {
+  private async commitMain(target: LiveAutoCandidate, generation: number, valid: () => boolean, publish: () => boolean, signal?: AbortSignal,
+    verify?: () => Promise<boolean>): Promise<void> {
     const auth = this.auth, context = this.mainContext, runtime = this.runtime;
     if (!auth || !context || !runtime || generation !== this.generation || !valid()) throw new MainSelectionCancelled();
     const previous = context.candidates.find((candidate) => candidate.tag === this.targets.get(SERVICE_MAIN_BALANCER));
@@ -196,6 +197,10 @@ export class ServiceRouteSession {
       await this.dependencies.overrideServiceRoute(SERVICE_MAIN_BALANCER, target.tag, undefined, auth);
       if (generation !== this.generation || !valid()) throw new MainSelectionCancelled();
       await runtime.reconcileExternalMain(target.tag, signal);
+      if (generation !== this.generation || !valid()) throw new MainSelectionCancelled();
+      // The repair check runs inside the existing queue. A failed check follows
+      // the same acknowledged rollback as a failed route update.
+      if (verify && !await verify()) throw new Error("Connection check failed");
       if (generation !== this.generation || !valid()) throw new MainSelectionCancelled();
       remember(target);
       if (publish()) context.publish({ currentId: target.id, measurements: {}, switched: true });

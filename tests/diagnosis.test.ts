@@ -83,14 +83,14 @@ describe("diagnosis", () => {
       .toMatchObject({ verdict: "SERVICE_FAILS_DIRECT", service: "GitHub" });
     expect(diagnosisVerdict(input({})).verdict).toBe("ALL_OK_VPN_OFF");
     expect(diagnosisVerdict(input({ vpn: "connected", failingServices: ["youtube"] })))
-      .toMatchObject({ verdict: "SERVICE_VIA_VPN", action: "bestServer" });
+      .toMatchObject({ verdict: "SERVICE_VIA_VPN", action: null });
     expect(diagnosisVerdict(input({ vpn: "connected" }))).toEqual({ verdict: "ALL_OK", action: "support" });
   });
 
   it("says it in one sentence with one button", () => {
     const summary = diagnosisSummary({ verdict: "SERVER_DOWN", action: "bestServer", country: "DE" }, { networkSettings: true });
     expect(summary.text).toBe("Сервер в стране «Германия» сейчас недоступен. Переключитесь на другой.");
-    expect(summary.actionLabel).toBe("Переключить на лучший сервер");
+    expect(summary.actionLabel).toBe("Временно сменить сервер и проверить");
     expect(diagnosisSummary({ verdict: "PROTOCOL", action: "bestServer", provider: "MTS", protocol: "hysteria2" }, { networkSettings: true }).text)
       .toBe("У MTS сейчас лучше работает Hysteria 2.");
     expect(diagnosisSummary({ verdict: "NO_NETWORK", action: "networkSettings" }, { networkSettings: false }))

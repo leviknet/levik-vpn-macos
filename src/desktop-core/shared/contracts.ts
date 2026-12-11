@@ -54,6 +54,7 @@ export interface AppAnnouncement {
 export type DiagnosisAction = "retry" | "networkSettings" | "connect" | "bestServer" | "servers" | "support";
 
 export interface DiagnosisSummary {
+  route?: string;
   /** A stable code for support, such as SERVICE_RESTRICTED. */
   verdict: string;
   text: string;

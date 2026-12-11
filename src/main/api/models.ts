@@ -81,6 +81,7 @@ export interface ApprovalDecisionResponse {
 }
 
 export interface MobileAccountResponse {
+  trial?: { eligible: boolean };
   ok: boolean;
   user: { userKey: string; userLabel: string };
   subscriptions: Array<{

@@ -33,7 +33,7 @@ export const FAMILY_HELP_TEXT: Readonly<Record<string, string>> = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STATES: readonly RemoteCommandState[] = ["pending", "delivered", "done", "failed", "unsupported", "expired"];
 const PLATFORMS: readonly RemoteDevice["platform"][] = ["android", "windows", "macos", "linux"];
-const NOTE_LINK = /^https:\/\/note\.leviknet\.(?:org|com)\/[A-Za-z0-9_-]+#[A-Za-z0-9_-]+$/;
+const NOTE_LINK = /^https:\/\/note\.leviknet\.(?:org|com)\/[A-Za-z0-9_-]+#(?:v1\.)?[A-Za-z0-9_-]+$/;
 const MAX_ITEMS = 50;
 
 function record(value: unknown): Record<string, unknown> | null {

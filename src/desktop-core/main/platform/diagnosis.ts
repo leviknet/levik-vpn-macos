@@ -174,7 +174,7 @@ export function diagnosisVerdict(input: DiagnosisInput): DiagnosisVerdict {
     return { verdict: "ALL_OK_VPN_OFF", action: "connect" };
   }
   const first = failing[0];
-  if (first) return { verdict: "SERVICE_VIA_VPN", action: "bestServer", service: first.name };
+  if (first) return { verdict: "SERVICE_VIA_VPN", action: null, service: first.name };
   return { verdict: "ALL_OK", action: "support" };
 }
 
@@ -211,7 +211,7 @@ const ACTION_LABELS: Record<DiagnosisAction, string> = {
   retry: "Проверить снова",
   networkSettings: "Открыть настройки сети",
   connect: "Подключить VPN",
-  bestServer: "Переключить на лучший сервер",
+  bestServer: "Временно сменить сервер и проверить",
   servers: "Выбрать сервер",
   support: "Создать отчёт",
 };
@@ -220,7 +220,7 @@ const EN_ACTION_LABELS: Record<DiagnosisAction, string> = {
   retry: "Check again",
   networkSettings: "Open network settings",
   connect: "Connect VPN",
-  bestServer: "Switch to the best server",
+  bestServer: "Try a different server and recheck",
   servers: "Choose a server",
   support: "Create a report",
 };
@@ -245,7 +245,7 @@ function englishVerdict(result: DiagnosisVerdict, service: string, country: stri
     SERVICE_RESTRICTED: `${service} is restricted in Russia. It works through the VPN.`,
     SERVICE_OPERATOR: `${service} is unavailable for many users on ${result.provider ?? "your provider"}. It works through the VPN.`,
     SERVICE_FAILS_DIRECT: `${service} is unreachable on your connection. Turn on the VPN.`,
-    SERVICE_VIA_VPN: `This VPN server cannot reach ${service}. Switch to another server.`,
+    SERVICE_VIA_VPN: `${service} did not respond. Select the service below to check it separately.`,
     ALL_OK_VPN_OFF: "Your internet is working. If a site is unavailable, try turning on the VPN.",
     ALL_OK: "Your internet and VPN are working. If the problem persists, create a report for support.",
   };
@@ -279,7 +279,7 @@ export function diagnosisSummary(
     SERVICE_RESTRICTED: `${service} ограничен в России: через VPN он работает.`,
     SERVICE_OPERATOR: `${service} сейчас не работает у многих на ${result.provider ?? "вашем операторе"}: через VPN он работает.`,
     SERVICE_FAILS_DIRECT: `${service} не открывается без VPN. Включите VPN.`,
-    SERVICE_VIA_VPN: `${service} у других работает, а через этот сервер — нет. Переключитесь на другой.`,
+    SERVICE_VIA_VPN: `${service} не ответил. Выберите сервис ниже для отдельной проверки.`,
     ALL_OK_VPN_OFF: "Интернет работает. Если сайт не открывается, включите VPN.",
     ALL_OK: "Интернет и VPN работают. Если проблема осталась, создайте отчёт для поддержки.",
   };

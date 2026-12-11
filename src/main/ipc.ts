@@ -1,3 +1,4 @@
+import { parseSiteRequest } from "../desktop-core/shared/serviceCheck";
 import { open } from "node:fs/promises";
 import { clipboard, dialog, ipcMain, shell } from "electron";
 import type { BrowserWindow } from "electron";
@@ -121,16 +122,24 @@ export function registerIpc(controller: AppController, window: BrowserWindow, lo
   ipcMain.handle(IPC.checkForUpdates, () => controller.checkForUpdates());
   ipcMain.handle(IPC.downloadUpdate, () => controller.downloadUpdate());
   ipcMain.handle(IPC.installUpdate, () => controller.installUpdate());
-  ipcMain.handle(IPC.createSupportReport, async () => {
-    const url = await controller.createSupportReport();
-    clipboard.writeText(url);
-    return url;
+  ipcMain.handle(IPC.createSupportReport, (event, includeLog: unknown) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || typeof includeLog !== "boolean") {
+      throw new Error("Invalid support request");
+    }
+    return controller.createSupportReport(includeLog);
   });
-  ipcMain.handle(IPC.diagnose, () => controller.diagnose());
-  ipcMain.handle(IPC.applyDiagnosisAction, async (_event, action: unknown) => {
+  ipcMain.handle(IPC.diagnose, (event, site: unknown) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error("Invalid source");
+    return controller.diagnose(parseSiteRequest(site));
+  });
+  ipcMain.handle(IPC.cancelDiagnosis, (event) => {
+    if (event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame) controller.cancelDiagnosis();
+  });
+  ipcMain.handle(IPC.applyDiagnosisAction, async (event, action: unknown) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error("Invalid source");
     if (!isDiagnosisAction(action)) throw new Error("Некорректное действие");
     if (action === "networkSettings") await shell.openExternal(NETWORK_SETTINGS_URL);
-    else await controller.applyDiagnosisAction(action);
+    else return controller.applyDiagnosisAction(action);
   });
   ipcMain.handle(IPC.dismissAnnouncement, (_event, id: unknown) => {
     if (typeof id !== "string") throw new Error("Некорректное сообщение");
