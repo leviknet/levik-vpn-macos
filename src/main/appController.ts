@@ -781,14 +781,17 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     if (this.routeProbeAbort) this.cancelRouteProbes();
     if (!this.climbingLadder) this.smartLadder.reset();
     const reconnect = this.xray.isRunning();
-    if (reconnect) await this.stopTunnelForReplacement();
+    const stop = reconnect ? this.stopTunnelForReplacement() : null;
+    const intent = this.connectionIntent;
+    if (stop) await stop;
+    if (intent !== this.connectionIntent) return;
     try {
       this.state.selectedServerId = serverId;
       await this.persistManualServer(serverId);
       this.emitChanged();
-      if (reconnect) await this.connect();
+      if (reconnect && intent === this.connectionIntent) await this.connect();
     } catch (error) {
-      if (reconnect) this.patch({ status: "error", statusDetail: messageOf(error), sessionStartedAt: null });
+      if (reconnect && intent === this.connectionIntent) this.patch({ status: "error", statusDetail: messageOf(error), sessionStartedAt: null });
       throw error;
     }
   }
@@ -1105,6 +1108,8 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   disconnect(): Promise<void> {
+    this.cancelDiagnosis();
+    if (this.repairTarget) this.xray.serviceRoutes?.cancelManualSelection?.();
     this.clearPause();
     if (this.guestConnection.active) return this.disconnectGuest();
     this.cancelRouteProbes();
@@ -1276,15 +1281,19 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     await this.withSession((token) => this.api.authorizeActivation(token, normalized));
   }
 
-  /** A one-time encrypted note with the state and the redacted log, for support. */
+  /** Remote requests get only a fixed summary. Only the local dialog can opt into details. */
   async createSupportReport(includeLog = false): Promise<string> {
-    const log = includeLog ? (await this.diskLog?.read(MAX_SUPPORT_NOTE_BYTES)) ?? "" : "";
     const now = new Date();
     const diagnosis = this.lastDiagnosis && now.getTime() - this.lastDiagnosis.at < DIAGNOSIS_REPORT_MS ? this.lastDiagnosis.summary : null;
+    if (!includeLog) {
+      // Free-form diagnostic text can contain a network name or provider-supplied address.
+      const verdict = diagnosis && /^[A-Z_]{1,64}$/.test(diagnosis.verdict) ? diagnosis.verdict : null;
+      return createSupportNote(["Levik VPN · " + process.platform + " " + this.state.appVersion,
+        this.state.status, ...(verdict ? [verdict] : [])].join("\n"));
+    }
+    const log = (await this.diskLog?.read(MAX_SUPPORT_NOTE_BYTES)) ?? "";
     const report = supportReportText(this.state, { system: `macOS ${macosVersion()} (${process.arch})`, now, diagnosis });
-    const brief = ["Levik VPN · " + process.platform + " " + this.state.appVersion, this.state.status,
-      ...(diagnosis ? [diagnosis.verdict + " · " + diagnosis.text] : [])].join("\n");
-    return createSupportNote(includeLog ? supportNoteText(report, log) : brief);
+    return createSupportNote(supportNoteText(report, log));
   }
 
   /** "It's not the VPN": one sentence for the support dialog, docs/app-platform.md "Diagnosis". */
@@ -2278,9 +2287,16 @@ export class AppController extends EventEmitter<AppControllerEvents> {
           this.emit("notify", { title: this.noticeCopy.connected, body: this.noticeCopy.connectedDetail, tab: "home" });
           return { result: "done", detail: null };
         case "auto_server": {
+          const intent = this.connectionIntent, token = this.accessToken, profile = this.profile;
+          const current = () => intent === this.connectionIntent && token === this.accessToken
+            && profile === this.profile && this.state.settings.automaticServer && !this.guestConnection.active;
           if (!this.state.settings.automaticServer) await this.updateSettings({ automaticServer: true });
-          if (this.xray.isRunning()) {
+          if (!current()) return { result: "failed", detail: "cancelled" };
+          if (this.xray.isRunning() && this.state.status === "connected") {
             await this.pingServers();
+            if (!current() || !this.xray.isRunning() || this.state.status !== "connected") {
+              return { result: "failed", detail: "cancelled" };
+            }
             const best = this.bestServer(this.state.servers);
             if (best && best.id !== this.state.selectedServerId) await this.selectServer(best.id);
           }
@@ -2303,7 +2319,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         }
         case "collect_diagnostics": {
           if (!command.replyKey) return { result: "failed", detail: null };
-          const link = await this.createSupportReport();
+          const link = await this.createSupportReport(false);
           this.emit("notify", {
             title: this.noticeCopy.diagnosis,
             body: this.noticeCopy.diagnosisDetail,

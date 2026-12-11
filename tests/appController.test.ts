@@ -1,3 +1,5 @@
+import * as supportNotes from "../src/main/diagnostics/supportNote";
+import { createReplyKey, openReply } from "../src/main/platform/remoteCommands";
 import { describe, expect, it, vi } from "vitest";
 import type { AuthChallengeResponse } from "../src/main/api/models";
 
@@ -645,5 +647,82 @@ describe("Smart Auto resume control isolation", () => {
       expect(restart).not.toHaveBeenCalled(); expect(recheck).toHaveBeenCalledOnce();
       expect(controller.snapshot().status).toBe("connected");
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe("support requests and manual disconnect", () => {
+  it("only sends fixed fields when another device asks for diagnostics", async () => {
+    const controller = new AppController();
+    const read = vi.fn(async () => "deliberately omitted log");
+    Reflect.set(controller, "diskLog", { read, write: vi.fn() });
+    Reflect.set(controller, "addLog", vi.fn());
+    Reflect.set(controller, "lastDiagnosis", { at: Date.now(), summary: {
+      verdict: "VPN_PATH_BROKEN", text: "Provider 192.0.2.1", route: "private.example",
+    } });
+    const link = "https://note.leviknet.org/fixture#v1.test";
+    const note = vi.spyOn(supportNotes, "createSupportNote").mockResolvedValue(link);
+    const keys = createReplyKey();
+    try {
+      const result = await controller["executeCommand"]({
+        id: "fixture", command: "collect_diagnostics", replyKey: keys.replyKey, fromFamily: false,
+      });
+      expect(result.result).toBe("done");
+      expect(openReply(keys.privateKey, result.detail ?? "")).toBe(link);
+      expect(read).not.toHaveBeenCalled();
+      expect(note.mock.calls[0]?.[0]).toContain("VPN_PATH_BROKEN");
+      expect(note.mock.calls[0]?.[0]).not.toMatch(/192\.0\.2\.1|private\.example|deliberately omitted log/);
+      await controller.createSupportReport(true);
+      expect(read).toHaveBeenCalledOnce();
+      expect(note.mock.calls[1]?.[0]).toContain("deliberately omitted log");
+    } finally { note.mockRestore(); }
+  });
+
+  it("ignores a delayed server choice after the user disconnected", async () => {
+    const controller = new AppController();
+    const state = controller["state"];
+    state.status = "connected";
+    state.settings.automaticServer = true;
+    const select = vi.spyOn(controller, "selectServer").mockResolvedValue();
+    const ping = vi.spyOn(controller, "pingServers").mockImplementation(async () => { await controller.disconnect(); });
+    Reflect.set(controller, "xray", { isRunning: () => true });
+    Reflect.set(controller, "addLog", vi.fn());
+    Reflect.set(controller, "bestServer", () => ({ id: "other" }));
+    Reflect.set(controller, "stopConnection", vi.fn(async () => {}));
+    const result = await controller["executeCommand"]({
+      id: "fixture", command: "auto_server", replyKey: null, fromFamily: false,
+    });
+    expect(ping).toHaveBeenCalledOnce();
+    expect(select).not.toHaveBeenCalled();
+    expect(result).toEqual({ result: "failed", detail: "cancelled" });
+  });
+
+  it("cancels a live diagnostic switch before stopping the core", async () => {
+    const controller = new AppController();
+    const cancelManualSelection = vi.fn();
+    Reflect.set(controller, "repairTarget", "other");
+    Reflect.set(controller, "repairAllowed", () => true);
+    Reflect.set(controller, "xray", { serviceRoutes: { cancelManualSelection } });
+    Reflect.set(controller, "stopConnection", async () => {
+      expect(cancelManualSelection).toHaveBeenCalledOnce();
+      expect(controller["repairAllowed"]).toBeNull();
+    });
+    await controller.disconnect();
+  });
+
+  it("does not reconnect after the user stops a replacement waiting for the old core", async () => {
+    const controller = new AppController();
+    const state = controller["state"];
+    state.status = "connected";
+    state.servers = [{ id: "other", name: "Other", tag: "other", countryCode: "DE", outbound: { protocol: "vless" } }];
+    const connect = vi.spyOn(controller, "connect").mockResolvedValue();
+    Reflect.set(controller, "xray", { isRunning: () => true });
+    Reflect.set(controller, "stopConnection", async () => {});
+    Reflect.set(controller, "stopTunnelForReplacement", async () => {
+      await Promise.resolve();
+      await controller.disconnect();
+    });
+    await controller.selectServer("other");
+    expect(connect).not.toHaveBeenCalled();
+    expect(state.selectedServerId).not.toBe("other");
   });
 });
