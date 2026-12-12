@@ -89,8 +89,8 @@ describe("traffic locale", () => {
   });
 
   it("localizes live rate suffixes for both directions", () => {
-    const download = { textContent: "" };
-    const upload = { textContent: "" };
+    const download = { textContent: "", title: "" };
+    const upload = { textContent: "", title: "" };
     const root = {
       querySelector(selector: string) {
         if (selector === "[data-speed-download]") return download;
@@ -99,10 +99,10 @@ describe("traffic locale", () => {
       },
     } as Pick<ParentNode, "querySelector"> as ParentNode;
     updateTrafficChart(root, new TrafficRates(), String, "en");
-    expect(download.textContent).toBe("0/s");
-    expect(upload.textContent).toBe("0/s");
+    expect(download.title).toBe("0/s");
+    expect(upload.title).toBe("0/s");
     updateTrafficChart(root, new TrafficRates(), String);
-    expect(download.textContent).toBe("0/с");
-    expect(upload.textContent).toBe("0/с");
+    expect(download.title).toBe("0/с");
+    expect(upload.title).toBe("0/с");
   });
 });

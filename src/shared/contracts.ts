@@ -292,6 +292,7 @@ export interface LevikDesktopApi {
   selectAutomatic(): Promise<void>;
   connect(): Promise<void>;
   disconnect(): Promise<void>;
+  pauseVpn(minutes: 15 | 60): Promise<void>;
   connectGuest(invite: string): Promise<void>;
   disconnectGuest(): Promise<void>;
   importGuestInvite(): Promise<void>;

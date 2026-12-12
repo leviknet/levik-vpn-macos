@@ -49,6 +49,10 @@ export function registerIpc(controller: AppController, window: BrowserWindow, lo
   ipcMain.handle(IPC.selectAutomatic, () => controller.selectAutomatic());
   ipcMain.handle(IPC.connect, () => controller.connect());
   ipcMain.handle(IPC.disconnect, () => controller.disconnect());
+  ipcMain.handle(IPC.pauseVpn, (_event, minutes: unknown) => {
+    if (minutes !== 15 && minutes !== 60) throw new Error("Invalid pause duration");
+    return controller.pauseVpn(minutes);
+  });
   ipcMain.handle(IPC.connectGuest, (_event, invite: unknown) => {
     if (typeof invite !== "string" || invite.length > 2200) throw new Error("Некорректное гостевое приглашение");
     return controller.connectGuest(invite);

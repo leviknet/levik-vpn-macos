@@ -109,7 +109,7 @@ function createWindow(): BrowserWindow {
     minWidth: 400,
     minHeight: 620,
     show: false,
-    backgroundColor: "#07101f",
+    backgroundColor: "#090e18",
     title: "Levik VPN",
     icon: applicationIconPath(),
     autoHideMenuBar: true,

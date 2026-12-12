@@ -1,11 +1,15 @@
+import { dashboard, desktopNav, effectiveTheme, quickDialog, type QuickDialog, type ServerChoice } from "../desktop-core/renderer/desktopUI";
+import { glyph } from "../desktop-core/renderer/glyph";
+import { syncConnectionDial } from "../desktop-core/renderer/connectionDial";
 import { DesktopHelp } from "../desktop-core/renderer/desktopHelp";
 import { accessCard, subscriptionLabel } from "../desktop-core/renderer/access";
 import { accessView } from "../desktop-core/shared/access";
-import { countrySwitchLabel, serverSwitchLabel, hotSwitchMessages, renderHotSwitchNotice } from "../desktop-core/renderer/serverSwitchUi";
+import { ServerCatalog } from "../desktop-core/renderer/servers";
+import { serverSwitchLabel, hotSwitchMessages, renderHotSwitchNotice } from "../desktop-core/renderer/serverSwitchUi";
 import { preferredDesktopLocale } from "../desktop-core/shared/locale";
 import { loadingSkeleton } from "../desktop-core/renderer/loading";
 import { requiredUpdateDialog } from "../desktop-core/renderer/requiredUpdate";
-import { KeyboardNavigation, patchHtml, tabKeyShortcut } from "../desktop-core/renderer/accessibility";
+import { KeyboardNavigation, patchHtml } from "../desktop-core/renderer/accessibility";
 import { desktopMessages } from "../desktop-core/renderer/locale";
 import { desktopFeatureMessages } from "../desktop-core/renderer/featureLocale";
 import { TrafficRates, trafficStatsMarkup, updateTrafficChart, updateTrafficHistory } from "../desktop-core/renderer/traffic";
@@ -32,7 +36,14 @@ let hotCopy = hotSwitchMessages(desktopLocale);
 
 let state: AppSnapshot | null = null;
 let guestScreenOpen = false;
-let activeTab: AppTab = "home";
+type ViewTab = AppTab | "devices" | "drop" | "settings";
+let activeTab: ViewTab = "home";
+let quickPanel: QuickDialog | null = null;
+let pauseMinutes: 15 | 60 = 15;
+const systemTheme = window.matchMedia?.("(prefers-color-scheme: light)");
+systemTheme?.addEventListener("change", () => {
+  if (state?.settings.theme === "system") render();
+});
 let loginWaiting = false;
 /** The main process reported this sign-in as pending; when it stops, the attempt is over. */
 let loginSeenPending = false;
@@ -53,10 +64,7 @@ let processDialogLoading = false;
 let processList: MacApplication[] = [];
 let pendingProcesses = new Set<string>();
 let processSearchQuery = "";
-let serverSearchQuery = "";
-let favoritesOnly = false;
-/** Countries whose servers are open in the server list. */
-const expandedCountries = new Set<string>();
+const serverCatalog = new ServerCatalog();
 let devicesSubscriptionId: string | null = null;
 const help = new DesktopHelp(window.levik, () => desktopLocale, render, SUPPORT_CHAT_URL);
 window.addEventListener("focus", () => void help.returnToApp());
@@ -102,7 +110,7 @@ const pairingUi = mountPairingUi({
   escapeAttribute,
   render: () => render(),
   toast: (message) => showToast(message),
-  pairingVisible: () => Boolean(state && !shouldShowLogin(state) && !state.guest && !guestScreenOpen && activeTab === "profile"),
+  pairingVisible: () => Boolean(state && !shouldShowLogin(state) && !state.guest && !guestScreenOpen && activeTab === "devices"),
   listen,
 }, { get login() { return copy.login; }, get pairing() { return copy.pairing; } });
 
@@ -119,6 +127,7 @@ const keyboard = new KeyboardNavigation(root, (modal) => {
     case "process-dialog-title": closeProcessDialog(); break;
     case "devices-dialog-title": closeDevicesDialog(); break;
     case "remote-dialog-title": closeRemoteDialog(); break;
+    case "quick-dialog-title": quickPanel = null; render(); break;
     case "support-dialog-title": help.close(); break;
   }
 });
@@ -134,6 +143,7 @@ function render(preserveScroll = true): void {
   try { renderContent(preserveScroll); }
   finally {
     keyboard.afterRender();
+    syncConnectionDial(root);
     updateTrafficChart(root, trafficRates, formatBytes, desktopLocale);
     updateTrafficHistory(root, state?.trafficHistory ?? [], formatBytes, desktopLocale);
   }
@@ -148,6 +158,7 @@ void window.levik.snapshot().then((snapshot) => {
 
 window.levik.onNavigate((tab) => {
   activeTab = tab;
+  quickPanel = null;
   devicesSubscriptionId = null;
   render(false);
 });
@@ -181,6 +192,7 @@ window.addEventListener("pagehide", () => clearInterval(sessionDurationTimer), {
 
 function renderContent(preserveScroll: boolean): void {
   const contentScrollTop = preserveScroll ? document.querySelector<HTMLElement>(".content")?.scrollTop ?? 0 : 0;
+  const openHistory = document.querySelector<HTMLDetailsElement>("[data-traffic-history] details")?.open;
   const logScrollTop = preserveScroll ? document.querySelector<HTMLElement>(".log-view")?.scrollTop ?? 0 : 0;
   const processScrollTop = preserveScroll ? document.querySelector<HTMLElement>(".process-list")?.scrollTop ?? 0 : 0;
   if (!state) {
@@ -197,7 +209,9 @@ function renderContent(preserveScroll: boolean): void {
     maintenanceTime = new Intl.DateTimeFormat(desktopLocale, { hour: "2-digit", minute: "2-digit" });
     document.documentElement.lang = desktopLocale;
   }
-  document.documentElement.dataset.theme = state.settings.theme;
+  document.documentElement.dataset.theme = effectiveTheme(state.settings.theme, systemTheme?.matches ?? false);
+  if (activeTab !== "home" || !state.sessionAvailable || state.guest || state.update.required ||
+      (quickPanel === "pause" && (state.status !== "connected" || state.pauseUntil))) quickPanel = null;
   document.documentElement.dataset.advancedMode = String(state.settings.advancedMode === true);
   renderedSnapshotKey = snapshotRenderKey(state);
   dropUi.update();
@@ -220,26 +234,14 @@ function renderContent(preserveScroll: boolean): void {
     pairingUi.bind();
     return;
   }
+  const plan = state.account?.subscriptions.find((item) => item.uuid === state?.selectedSubscriptionId);
   patchHtml(root, `
-    <div class="shell"><div class="titlebar"><span>Levik VPN</span></div>
-      <aside class="sidebar">
-        <div class="brand">
-          <img class="brand-mark" src="../assets/logo.png" alt="" width="42" height="42" />
-          <div><div class="brand-name">Levik VPN</div><div class="brand-caption">macOS</div></div>
-        </div>
-        <nav class="nav" aria-label="${copy.shell.navigation}">
-          ${navButton("home", copy.shell.home, "home")}
-          ${navButton("servers", copy.shell.servers, "servers")}
-          ${navButton("stats", copy.shell.stats, "stats")}
-          ${navButton("profile", copy.shell.profile, "profile")}
-        </nav>
-        <div class="sidebar-status">
-          <div class="status-line"><span class="status-dot ${escapeHtml(state.status)}"></span><span>${statusTitle(state.status)}</span></div>
-          <div class="status-subtitle">${escapeHtml(state.hotSwitch?.phase === "uncertain" ? hotCopy.routeIndeterminate : state.statusDetail ?? copy.home.ready)}</div>
-        </div>
-      </aside>
+    <div class="shell desktop-shell mac" data-view="${activeTab}">
+      ${desktopNav(desktopLocale, activeTab, state.account?.userLabel ?? "", plan?.title ?? "",
+        false, document.documentElement.dataset.theme === "light", escapeHtml)}
       <main class="content"><div class="content-inner">${activeTab === "home" ? renderUpdateNews() + renderUpdateNotice() : ""}${renderAnnouncements()}${renderTelemetryNotice()}${renderPage()}</div></main>
     </div>
+    ${quickPanel ? quickDialog(quickPanel, desktopLocale, state.settings.routingMode, pauseMinutes) : ""}
     ${showProcessDialog ? renderProcessDialog() : ""}
     ${devicesSubscriptionId ? renderDevicesDialog(devicesSubscriptionId) : ""}
     ${renderSupportDialog()}
@@ -247,16 +249,20 @@ function renderContent(preserveScroll: boolean): void {
     ${renderApprovalDialog()}`);
   bindCommonEvents();
   bindPageEvents();
+  bindPanels();
+  bindQuickActions();
   bindApprovalDialog();
   bindRemoteDialog();
   bindDrop();
-  if (activeTab === "profile") {
-    loadRemoteIfStale();
-    loadDropIfStale();
-  }
+  if (activeTab === "devices") loadRemoteIfStale();
+  if (activeTab === "drop") loadDropIfStale();
   applyProgressWidths();
   applyProcessFilter();
   applyServerFilter();
+  if (openHistory) {
+    updateTrafficHistory(root, state.trafficHistory ?? [], formatBytes, desktopLocale);
+    document.querySelector("[data-traffic-history] details")?.setAttribute("open", "");
+  }
   const content = document.querySelector<HTMLElement>(".content");
   if (content) content.scrollTop = contentScrollTop;
   const logView = document.querySelector<HTMLElement>(".log-view");
@@ -282,11 +288,11 @@ function renderLogin(): void {
   const login = copy.login;
   const qrActive = qrPanel !== null;
   patchHtml(root, `
-    <main class="login">
-      <section class="login-card card">
-        <div class="login-shield">${icon("shield")}</div>
+    <main class="login pn-login">
+      <div class="pn-login-art" aria-hidden="true"><span class="levik-mark"></span><strong>Levik VPN</strong></div>
+      <section class="pn-login-inner"><div class="login-card">
         <h1>${login.welcome}</h1>
-        <p>${login.intro}</p>
+        <p class="pn-login-intro">${panelText("Подключите этот компьютер к своей подписке.", "Connect this computer to your subscription.")}</p>
         ${qrActive ? `
           <div class="pairing-switch login-switch" role="group" aria-label="${login.qrSignIn}">
             <button class="${qrPanel === "show" ? "active" : ""}" data-login-qr="show" aria-pressed="${qrPanel === "show"}">${login.showQr}</button>
@@ -300,9 +306,9 @@ function renderLogin(): void {
         ${loginWaiting ? renderLoginMatch() : ""}
         ${loginWaiting && authorizationUri ? `<button class="button compact login-secondary" id="reopen-login-button">${icon("external")} ${approvalRequested ? login.confirmBrowser : login.reopenBrowser}</button>` : ""}
         ${!loginWaiting ? `<button class="button login-secondary" id="qr-login-button">${icon("qr")} ${login.qrSignIn}</button>` : ""}`}
-        <button class="button login-secondary" id="guest-open" ${state?.busy || loginWaiting ? "disabled" : ""}>${login.guest}</button>
+        <button class="button login-secondary" id="guest-open" ${state?.busy || loginWaiting ? "disabled" : ""}>${glyph("wifi", 19)} ${login.guest}</button>
         <div class="login-status">${escapeHtml(state?.statusDetail ?? (loginWaiting && !authorizationMatch ? login.browserHint : ""))}</div>
-      </section>
+      </div></section>
     </main>`);
   listen(document.getElementById("guest-open"), "click", openGuestScreen);
   listen(document.getElementById("telegram-login-button"), "click", () => {
@@ -346,6 +352,9 @@ function renderPage(): string {
     case "home": return renderHome();
     case "servers": return renderServers();
     case "stats": return renderStats();
+    case "devices":
+    case "drop":
+    case "settings":
     case "profile": return renderProfile();
   }
 }
@@ -360,36 +369,43 @@ function renderHome(): string {
   const cancellableProbe = state.smartAutoProbing === true;
   const disconnectAction = connected || cancellableProbe || (state.status === "error" && state.settings.killSwitch);
   const server = state.hotSwitch?.phase === "uncertain" ? null : selectedServer();
-  return `
-    <header class="page-header"><div><h1>${copy.shell.home}</h1><div class="subtitle">${home.subtitle}</div></div></header>
-    <div class="home-grid">
-      <section class="connection-card card">
-        <div class="connection-label">${home.connection}</div>
-        <div class="connection-title ${connected ? "connected" : ""}">${statusTitle(state.status)}</div>
-        <button class="power-button ${connected ? "connected" : ""} ${transitional ? "transitioning" : ""}" id="power-button" aria-label="${disconnectAction ? home.disconnect : transitional ? statusTitle(state.status) : home.connect}" aria-busy="${transitional}" ${(transitional || state.busy) && !cancellableProbe ? "disabled" : ""}>${icon("power")}</button>
-        <label class="home-server-picker">
-          <span class="home-server-flag" aria-hidden="true">${countryFlagSvg(server?.countryCode ?? null)}</span>
-          <select id="home-server-select" aria-label="${home.quickServer}" ${state.servers.length && !state.busy ? "" : "disabled"}>
-            ${state.hotSwitch?.phase === "uncertain" ? `<option value="" selected disabled>${hotCopy.routeNotConfirmed}</option>` : ""}
-            ${state.servers.length ? `<option value="auto" ${state.settings.automaticServer && state.hotSwitch?.phase !== "uncertain" ? "selected" : ""}>${escapeHtml(state.settings.automaticServer && automaticServerName() ? `${home.automatic} · ${automaticServerName()}` : home.auto)}</option>${state.servers.some((server) => server.id === EXTERNAL_AUTO_ID) ? `<option value="${EXTERNAL_AUTO_ID}" ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}>${home.unlimitedAuto}</option>` : ""}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID), copy.servers.numbered).map(serverOptions).join("")}` : `<option>${home.noServer}</option>`}
-          </select>
-        </label>
-        <div class="connection-detail">${escapeHtml(state.hotSwitch?.phase === "uncertain" ? hotCopy.routeIndeterminateDetail : state.statusDetail ?? home.connectHint)}</div>
-        ${state.pauseUntil ? `<p class="connection-detail">${home.paused} ${escapeHtml(new Intl.DateTimeFormat(desktopLocale, { hour: "2-digit", minute: "2-digit" }).format(state.pauseUntil))}</p>` : ""}
-        <button class="button compact" id="home-diagnosis-button">${desktopLocale === "en" ? "Check connection" : "Проверить подключение"}</button>
-        ${externalPoolProgress()}
-        ${renderHotSwitchNotice(state, desktopLocale, escapeHtml)}
-      </section>
-      <div class="side-stack">
-        <section class="compact-card card"><h2 class="card-title">${home.session}</h2><div class="card-caption">${home.localCounters}</div><div class="metric-grid"><div class="metric"><div class="metric-label">${home.duration}</div><div class="metric-value" data-session-duration>${formatDuration(sessionSeconds())}</div></div><div class="metric"><div class="metric-label">${home.mode}</div><div class="metric-value">${routingTitle(state.settings.routingMode)}</div></div></div></section>
-        <section class="compact-card card"><h2 class="card-title">${home.protection}</h2><div class="card-caption">${home.protectionHint}</div><div class="metric-grid"><div class="metric"><div class="metric-label">${home.reconnect}</div><div class="metric-value">${state.settings.autoReconnect ? home.on : home.off}</div></div><div class="metric"><div class="metric-label">DNS</div><div class="metric-value">${state.settings.useDoh ? home.encrypted : home.ordinary}</div></div></div></section>
-      </div>
-    </div>`;
-}
-
-function externalPoolCard(): string {
-  if (!state?.servers.some((server) => server.id === EXTERNAL_AUTO_ID)) return "";
-  return `<div class="server-card ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}" data-server-filter="${copy.servers.unlimitedSearch}" data-server-favorite="false"><button class="server-select" data-server-id="${EXTERNAL_AUTO_ID}" aria-label="${copy.servers.selectUnlimited}"><span class="server-flag auto-flag" aria-hidden="true">${icon("servers")}</span><span class="server-copy"><span class="server-name">${copy.servers.unlimited}</span><span class="server-meta">${copy.servers.unlimitedHint}</span></span><span class="radio"></span></button></div>`;
+  const uncertain = state.hotSwitch?.phase === "uncertain";
+  const automatic = state.settings.automaticServer;
+  const groups = groupByCountry(state.servers.filter((item) => item.id !== EXTERNAL_AUTO_ID), copy.servers.numbered);
+  const items = groups.flatMap((group) => group.nodes.map((node) => ({ node, group })));
+  const selectedNode = items.find(({ node }) => node.variants.some((v) => v.id === server?.id));
+  const choice = ({ node, group }: typeof items[number]): ServerChoice => {
+    const variant = activeVariant(node, server?.id ?? null);
+    const title = countryTitle(group);
+    return {
+      id: variant.id, title, caption: node.label !== title ? node.label : "",
+      flagSvg: group.countryCode ? countryFlagSvg(group.countryCode) : glyph("globe"),
+      latency: state?.serverLatencies[variant.id],
+    };
+  };
+  const favorites = items.filter(({ node }) => isFavoriteNode(node)).slice(0, 3).map((item) => {
+    const favorite = choice(item);
+    const switchLabel = favorite.id !== server?.id ? serverSwitchLabel(state, favorite.id, desktopLocale) : null;
+    if (switchLabel === hotCopy.reconnectRequired) favorite.reconnect = switchLabel;
+    return favorite;
+  });
+  const selected = selectedNode && (connected || !automatic) ? choice(selectedNode) : {
+    id: "", title: uncertain ? hotCopy.routeNotConfirmed : automatic ? "Smart Auto" :
+      server?.id === EXTERNAL_AUTO_ID ? home.unlimitedAuto : home.noServer,
+    caption: automatic && !uncertain ? home.automatic : "", flagSvg: "",
+  };
+  if (automatic && connected && selectedNode) selected.caption = [selected.caption, "Smart Auto"].filter(Boolean).join(" · ");
+  const options = `${state.hotSwitch?.phase === "uncertain" ? `<option value="" selected disabled>${hotCopy.routeNotConfirmed}</option>` : ""}
+            ${state.servers.length ? `<option value="auto" ${state.settings.automaticServer && state.hotSwitch?.phase !== "uncertain" ? "selected" : ""}>${escapeHtml(state.settings.automaticServer && automaticServerName() ? `${home.automatic} · ${automaticServerName()}` : home.auto)}</option>${state.servers.some((server) => server.id === EXTERNAL_AUTO_ID) ? `<option value="${EXTERNAL_AUTO_ID}" ${manualServerId() === EXTERNAL_AUTO_ID ? "selected" : ""}>${home.unlimitedAuto}</option>` : ""}${groups.map(serverOptions).join("")}` : `<option>${home.noServer}</option>`}`;
+  return dashboard({
+    status: state.status, busy: state.busy, canDisconnect: disconnectAction, disabled: (transitional || state.busy) && !cancellableProbe,
+    pausedUntil: state.pauseUntil ? maintenanceTime.format(state.pauseUntil) : "",
+    duration: formatDuration(sessionSeconds()), mode: state.settings.routingMode,
+    selected, favorites, options, canChoose: state.servers.length > 0 && !state.busy,
+    uncertain, detail: state.statusDetail ?? "",
+    notice: externalPoolProgress() + renderHotSwitchNotice(state, desktopLocale, escapeHtml),
+    download: formatBytes(state.downloadBytes), upload: formatBytes(state.uploadBytes),
+  }, desktopLocale, escapeHtml);
 }
 
 function externalPoolProgress(): string {
@@ -400,13 +416,39 @@ function externalPoolProgress(): string {
 }
 
 function renderServers(): string {
-  if (!state) return "";
-  return `
-    <header class="page-header"><div><h1>${copy.servers.title}</h1><div class="subtitle">${copy.servers.subtitle}</div></div><div class="toolbar"><button class="button icon-button ${favoritesOnly ? "active" : ""}" id="favorites-filter-button" aria-label="${copy.servers.favorites}" aria-pressed="${favoritesOnly}">${icon("star")}</button><button class="button icon-button" id="ping-button" aria-label="${copy.servers.ping}">${icon("pulse")}</button><button class="button icon-button" id="refresh-button" aria-label="${copy.servers.refresh}">${icon("refresh")}</button></div></header>
-    <p class="server-switch-explainer" ${state.status === "connected" ? "" : "hidden"}>${hotCopy.hotSwitchHint}</p>
-    <div id="hot-switch-status">${renderHotSwitchNotice(state, desktopLocale, escapeHtml)}</div>
-    <label class="server-search"><span>${icon("search")}</span><input id="server-search-input" type="search" aria-label="${copy.servers.searchHint}" aria-keyshortcuts="/" placeholder="${copy.servers.searchHint}" autocomplete="off" value="${escapeAttribute(serverSearchQuery)}" /></label>
-    ${state.servers.length ? `<div class="server-list">${autoCard()}${externalPoolCard()}${groupByCountry(state.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID), copy.servers.numbered).map(countryCard).join("")}</div><div class="empty card-flat server-empty" hidden>${copy.servers.noResults}</div>` : `<div class="empty card-flat">${copy.servers.empty}</div>`}`;
+  const snapshot = state;
+  if (!snapshot) return "";
+  const regular = snapshot.servers.filter((server) => server.id !== EXTERNAL_AUTO_ID);
+  const countries = groupByCountry(regular, copy.servers.numbered).map((country) => {
+    const code = country.countryCode || country.nodes[0]!.countryCode;
+    return {
+      code: country.countryCode,
+      title: countryTitle(country),
+      aliases: [code, countryName(code, "ru"), countryName(code, "en")],
+      flag: countryFlagSvg(code),
+      nodes: country.nodes.map((node) => {
+        const server = activeVariant(node, snapshot.selectedServerId);
+        return {
+          id: server.id,
+          label: node.label,
+          latency: snapshot.serverLatencies[server.id],
+          favorite: isFavoriteNode(node),
+          maintenance: maintenanceLabel(node),
+          load: serverLoadLabel(snapshot.serverLoad[server.id]),
+          protocol: serverProtocol(server),
+          variants: node.variants.map((item) => ({ id: item.id, name: item.name, protocol: serverProtocolShortLabel(item) })),
+        };
+      }),
+    };
+  });
+  return serverCatalog.render({
+    snapshot, countries, locale: desktopLocale, manualId: manualServerId(),
+    automatic: snapshot.settings.automaticServer, automaticName: automaticServerName(),
+    automaticLatency: latencyLabel(snapshot.selectedServerId ? snapshot.serverLatencies[snapshot.selectedServerId] : undefined),
+    advanced: snapshot.settings.advancedMode === true,
+    unlimitedId: snapshot.servers.some((server) => server.id === EXTERNAL_AUTO_ID) ? EXTERNAL_AUTO_ID : null,
+    searchIcon: icon("search"), escape: escapeHtml,
+  });
 }
 
 let maintenanceTime = new Intl.DateTimeFormat(desktopLocale === "en" ? "en-US" : "ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -435,16 +477,6 @@ function automaticServerName(): string | null {
   return null;
 }
 
-/** «Автоматически» first in the list, as on Android, docs/app-platform.md "Smart Auto". */
-function autoCard(): string {
-  if (!state) return "";
-  const automatic = state.settings.automaticServer;
-  const current = automatic ? automaticServerName() : null;
-  const latency = current && state.selectedServerId ? ` · ${latencyLabel(state.serverLatencies[state.selectedServerId])}` : "";
-  const meta = current ? `${copy.servers.current} ${escapeHtml(current)}${escapeHtml(latency)}` : copy.servers.autoHint;
-  return `<div class="server-card auto-card ${automatic ? "selected" : ""}" data-server-filter="${copy.servers.autoSearch}" data-server-favorite="false"><button class="server-select" id="auto-server-button" aria-pressed="${automatic}" aria-label="${copy.servers.selectAuto}"><span class="server-flag auto-flag" aria-hidden="true">${icon("servers")}</span><span class="server-copy"><span class="server-name">${copy.servers.automatic}</span><span class="server-meta">${meta}</span></span><span class="radio"></span></button></div>`;
-}
-
 /** Quick-connect choices: one per server, «Германия · Франкфурт» when the country has several. */
 function serverOptions(country: CountryGroup): string {
   const title = countryTitle(country);
@@ -454,58 +486,6 @@ function serverOptions(country: CountryGroup): string {
     const hint = serverSwitchLabel(state, variant.id, desktopLocale);
     return `<option value="${escapeAttribute(variant.id)}" ${variant.id === manualServerId() ? "selected" : ""}>${escapeHtml(hint ? `${name} · ${hint}` : name)}</option>`;
   }).join("");
-}
-
-/** docs/app-platform.md "Server list": a country with several servers opens into them. */
-function countryCard(country: CountryGroup): string {
-  if (country.nodes.length === 1) return serverCard(country.nodes[0]!, country);
-  const selectedId = state?.selectedServerId ?? null;
-  const code = country.countryCode;
-  const title = countryTitle(country);
-  const selectedNode = country.nodes.find((node) => node.variants.some((variant) => variant.id === manualServerId())) ?? null;
-  const favorite = country.nodes.some(isFavoriteNode);
-  const expanded = expandedCountries.has(code);
-  const latencies = country.nodes
-    .map((node) => state?.serverLatencies[activeVariant(node, selectedId).id])
-    .filter((value): value is number => typeof value === "number");
-  const latency = selectedNode
-    ? latencyLabel(state?.serverLatencies[activeVariant(selectedNode, selectedId).id])
-    : latencies.length ? copy.servers.minimumLatency(Math.min(...latencies)) : copy.servers.unmeasured;
-  const hint = countrySwitchLabel(state, country.nodes.flatMap((node) => node.variants.map((server) => server.id)), desktopLocale);
-  const summary = [copy.servers.count(country.nodes.length), selectedNode?.label, latency, hint].filter(Boolean).join(" · ");
-  const filter = [title, code, ...country.nodes.flatMap((node) => [node.label, ...node.variants.map((variant) => `${variant.name} ${serverProtocolShortLabel(variant)}`)])]
-    .join(" ").toLocaleLowerCase(desktopLocale);
-  const listId = `country-servers-${code}`;
-  const action = selectedNode ? copy.servers.selected(title, selectedNode.label) : copy.servers.selectBest(title);
-  return `<div class="server-card country-card ${selectedNode ? "selected" : ""} ${expanded ? "expanded" : ""}" data-server-filter="${escapeAttribute(filter)}" data-server-favorite="${favorite}"><button class="server-select" data-country-code="${escapeAttribute(code)}" aria-label="${escapeAttribute(action)}"><span class="server-flag" aria-hidden="true">${countryFlagSvg(code)}</span><span class="server-copy"><span class="server-name">${escapeHtml(title)}${favorite ? `<span class="country-favorite" aria-hidden="true">${icon("star")}</span>` : ""}</span><span class="server-meta">${escapeHtml(summary)}</span></span><span class="radio"></span></button><button class="country-toggle" data-country-toggle="${escapeAttribute(code)}" aria-expanded="${expanded}" aria-controls="${escapeAttribute(listId)}" aria-label="${escapeAttribute(copy.servers.inCountry(title))}">${icon("chevron")}</button><div class="country-servers" id="${escapeAttribute(listId)}" role="group" aria-label="${escapeAttribute(copy.servers.inCountry(title))}" ${expanded ? "" : "hidden"}>${country.nodes.map((node) => countryNodeRow(node, title)).join("")}</div></div>`;
-}
-
-/** A country with one server, or an entry that is never grouped: one card as before. */
-function serverCard(node: CountryServer, country: CountryGroup): string {
-  const server = activeVariant(node, state?.selectedServerId ?? null);
-  const selected = node.variants.some((variant) => variant.id === manualServerId());
-  const favorite = isFavoriteNode(node);
-  const title = countryTitle(country);
-  const maintenance = maintenanceLabel(node);
-  const place = country.countryCode ? (node.labelled ? `${node.label} · ` : "") : `${countryLabel(server.countryCode)} · `;
-  const filter = `${title} ${node.label} ${node.variants.map((variant) => `${variant.name} ${serverProtocolShortLabel(variant)}`).join(" ")} ${countryLabel(server.countryCode)} ${server.countryCode}`.toLocaleLowerCase(desktopLocale);
-  return `<div class="server-card ${selected ? "selected" : ""}" data-server-filter="${escapeAttribute(filter)}" data-server-favorite="${favorite}"><button class="server-select" data-server-id="${escapeAttribute(server.id)}" aria-label="${copy.servers.choose} ${escapeAttribute(title)}${maintenance ? `, ${escapeAttribute(maintenance.toLocaleLowerCase(desktopLocale))}` : ""}"><span class="server-flag" aria-hidden="true">${countryFlagSvg(server.countryCode)}</span><span class="server-copy"><span class="server-name">${escapeHtml(title)}</span><span class="server-meta">${escapeHtml(place)}${serverStatus(server, maintenance)}</span>${maintenance ? `<span class="server-maintenance">${escapeHtml(maintenance)}</span>` : ""}</span><span class="radio"></span></button>${favoriteButton(node, server)}${protocolSwitch(node, server, title)}</div>`;
-}
-
-/** One server inside an opened country. */
-function countryNodeRow(node: CountryServer, countryTitle: string): string {
-  const server = activeVariant(node, state?.selectedServerId ?? null);
-  const selected = node.variants.some((variant) => variant.id === manualServerId());
-  const maintenance = maintenanceLabel(node);
-  const name = `${countryTitle}, ${node.label}`;
-  return `<div class="country-node ${selected ? "selected" : ""}"><button class="server-select" data-server-id="${escapeAttribute(server.id)}" aria-label="${copy.servers.choose} ${escapeAttribute(name)}${maintenance ? `, ${escapeAttribute(maintenance.toLocaleLowerCase(desktopLocale))}` : ""}"><span class="server-copy"><span class="server-name">${escapeHtml(node.label)}</span><span class="server-meta">${serverStatus(server, maintenance)}</span>${maintenance ? `<span class="server-maintenance">${escapeHtml(maintenance)}</span>` : ""}</span><span class="radio"></span></button>${favoriteButton(node, server)}${protocolSwitch(node, server, name)}</div>`;
-}
-
-/** Protocol, latency and load; HTML. */
-function serverStatus(server: TunnelServer, maintenance: string): string {
-  const load = serverLoadLabel(state?.serverLoad[server.id]);
-  const hint = serverSwitchLabel(state, server.id, desktopLocale);
-  return `<span data-technical>${escapeHtml(serverProtocol(server))} · </span>${latencyLabel(state?.serverLatencies[server.id])}${hint ? ` · <span class="server-switch-label">${escapeHtml(hint)}</span>` : ""}${load && !maintenance ? ` · <span class="server-load ${load.level}">${load.text}</span>` : ""}`;
 }
 
 function latencyLabel(latency: number | null | undefined): string {
@@ -521,21 +501,6 @@ function isFavoriteNode(node: CountryServer): boolean {
   return node.variants.some((variant) => state?.settings.favoriteServerIds.includes(variant.id));
 }
 
-function favoriteButton(node: CountryServer, server: TunnelServer): string {
-  const favorite = isFavoriteNode(node);
-  return `<button class="favorite-button ${favorite ? "active" : ""}" data-favorite-server-id="${escapeAttribute(server.id)}" data-favorite-group-ids="${escapeAttribute(node.variants.map((variant) => variant.id).join(","))}" aria-label="${favorite ? copy.servers.removeFavorite : copy.servers.addFavorite}" aria-pressed="${favorite}">${icon("star")}</button>`;
-}
-
-function protocolSwitch(node: CountryServer, server: TunnelServer, title: string): string {
-  if (!state?.settings.advancedMode) return "";
-  if (node.variants.length < 2) return "";
-  return `<div class="protocol-switch" role="radiogroup" aria-label="${copy.servers.protocol} ${escapeAttribute(title)}">${node.variants.map((variant) => {
-    const active = variant.id === server.id;
-    const hint = serverSwitchLabel(state, variant.id, desktopLocale);
-    return `<button class="protocol-option ${active ? "active" : ""}" role="radio" aria-checked="${active}" data-server-id="${escapeAttribute(variant.id)}">${escapeHtml(serverProtocolShortLabel(variant))}${hint ? `<span class="protocol-switch-caption">${escapeHtml(hint)}</span>` : ""}</button>`;
-  }).join("")}</div>`;
-}
-
 /** A country follows the UI locale. An ungrouped server keeps its subscription name. */
 function countryTitle(country: CountryGroup): string {
   return (country.countryCode ? countryName(country.countryCode, desktopLocale) : null) ?? country.nodes[0]!.label;
@@ -544,68 +509,215 @@ function countryTitle(country: CountryGroup): string {
 function renderStats(): string {
   if (!state) return "";
   const stats = copy.stats;
+  const live = state.status === "connected";
+  const sessionTitle = live ? (desktopLocale === "en" ? "Current session" : "Текущий сеанс")
+    : (desktopLocale === "en" ? "Last session" : "Последний сеанс");
   return `
     <header class="page-header"><div><h1>${stats.title}</h1><div class="subtitle">${stats.subtitle}</div></div></header>
-    <div class="stats-grid">
-      ${statCard("clock", formatDuration(sessionSeconds()), stats.duration, true)}
+    <section class="session-stats card">
+      <h2 class="card-title">${sessionTitle}</h2>
+      ${statCard("clock", live ? formatDuration(sessionSeconds()) : "—", stats.duration, live)}
       ${statCard("download", formatBytes(state.downloadBytes), stats.received, false, "data-download-bytes")}
       ${statCard("upload", formatBytes(state.uploadBytes), stats.sent, false, "data-upload-bytes")}
-    </div>
-    ${trafficStatsMarkup(desktopLocale)}
-    <section class="logs card"><h2 class="card-title">${stats.diagnostics}</h2><div class="card-caption">${stats.privacy}</div><div class="log-view">${escapeHtml(state.logs.join("\n") || stats.empty)}</div></section>`;
+      <button class="button" id="home-diagnosis-button">${glyph("signal", 17)} ${desktopLocale === "en" ? "Check connection" : "Проверить сеть"}</button>
+    </section>
+    ${trafficStatsMarkup(desktopLocale, state.status === "connected")}
+    <details class="logs card"><summary>${stats.diagnostics}</summary><div class="card-caption">${stats.privacy}</div><div class="log-view">${escapeHtml(state.logs.join("\n") || stats.empty)}</div></details>`;
+}
+
+type PanelSection = "general" | "security" | "routes" | "appearance";
+let panelSection: PanelSection = "general";
+
+function panelText(ru: string, en: string): string {
+  return desktopLocale === "en" ? en : ru;
+}
+
+function panelHeader(title: string, action = "", id = ""): string {
+  return `<header class="page-header pn-header"><h1${id ? ` id="${id}"` : ""}>${title}</h1>${action}</header>`;
+}
+
+function panelRow(mark: string, label: string, attributes: string, tone = "", detail = ""): string {
+  return `<button type="button" class="pn-row" ${attributes}><span class="pn-icon ${tone}">${mark}</span>
+    <span class="pn-copy">${label}</span>${detail ? `<span class="pn-value">${detail}</span>` : ""}${glyph("chevron", 17)}</button>`;
+}
+
+function panelOrb(mark: string): string {
+  return `<div class="pn-orb" aria-hidden="true"><span>${mark}</span></div>`;
 }
 
 function renderProfile(): string {
   if (!state) return "";
-  const { profile, settings } = copy;
-  const accountSection = state.account
-    ? `<section class="section card">
-        <div class="account-row"><div class="avatar">${icon("profile")}</div><div><div class="account-name">${escapeHtml(state.account.userLabel)}</div><div class="account-state">${profile.accountSynced}</div></div></div>
-        <div class="subscription-list">${state.account.subscriptions.map(subscriptionCard).join("") || `<div class="empty">${profile.noSubs}</div>`}</div>
-      </section>`
-    : `<section class="section card">
-        <div class="account-row"><div class="avatar">${icon("profile")}</div><div><div class="account-name">Levik Account</div><div class="card-caption">${profile.offline}</div></div></div>
-      </section>`;
-  return `
-    <header class="page-header"><div><h1>${profile.title}</h1><div class="subtitle">${profile.subtitle}</div></div><div class="toolbar"><button class="button" id="cabinet-button">${icon("external")} ${profile.cabinet}</button><button class="button" id="support-button">${icon("support")} ${profile.support}</button><button class="button danger" id="logout-button">${icon("logout")} ${profile.signOut}</button></div></header>
-    <div class="profile-grid">
-      ${accountSection}
-      ${renderRemoteDevices()}
-      ${renderDrop()}
-      ${renderGuestEntry()}
-      ${renderServiceRoutes()}
-      ${renderHomeRoad()}
-      ${pairingUi.renderConnectDevice()}
-      <section class="section card"><h2 class="card-title">${settings.title}</h2><div class="settings-list">
-        ${selectSetting(settings.routing, settings.routingHelp, "routing-mode", state.settings.routingMode, [["global",settings.routeAll],["bypassRu",settings.routeOutside],["blockedOnly",settings.routeSelected]])}
-        ${switchSetting(settings.reconnect, settings.reconnectHelp, "autoReconnect", state.settings.autoReconnect)}
-        ${switchSetting(settings.autoConnect, settings.autoConnectHelp, "autoConnectOnLaunch", state.settings.autoConnectOnLaunch)}
-        ${switchSetting("Kill Switch", settings.killSwitchHelp, "killSwitch", state.settings.killSwitch)}
-        ${switchSetting(settings.autoUpdate, settings.autoUpdateHelp, "autoInstallUpdates", state.settings.autoInstallUpdates ?? false)}
-        <details class="advanced-settings" id="advanced-settings" ${advancedSettingsOpen ? "open" : ""}>
-          <summary>${settings.advanced}</summary>
-        ${switchSetting("DNS over HTTPS", settings.dohHelp, "useDoh", state.settings.useDoh)}
-        <label class="setting-row" for="dns-server"><span><span class="setting-name">${settings.dns}</span><span class="setting-help">${state.settings.useDoh ? settings.dohServerHelp : settings.dnsServerHelp}</span></span><input id="dns-server" class="dns-server-input" value="${escapeAttribute(state.settings.dnsServer)}" list="dns-presets" inputmode="decimal" maxlength="15"></label>
-        <datalist id="dns-presets"><option value="1.1.1.1">Cloudflare</option><option value="8.8.8.8">Google</option><option value="94.140.14.14">AdGuard</option><option value="9.9.9.9">Quad9</option></datalist>
-        ${switchSetting(settings.preventDnsLeaks, settings.preventDnsLeaksHelp, "preventDnsLeaks", state.settings.preventDnsLeaks)}
-        ${switchSetting("Anti-DPI", settings.antiDpiHelp, "antiDpiEnabled", state.settings.antiDpiEnabled)}
-        </details>
-        ${selectSetting(settings.splitTunnel, settings.splitTunnelHelp, "split-tunnel-mode", state.settings.splitTunnelMode, [["off",settings.splitOff],["bypass",settings.splitBypass],["only",settings.splitOnly]])}
-        ${state.settings.splitTunnelMode !== "off" ? `<div class="setting-row"><div><div class="setting-name">${settings.apps}</div><div class="setting-help">${state.settings.splitTunnelProcesses.length ? `${settings.selected} ${state.settings.splitTunnelProcesses.length}` : settings.chooseAppsHint}</div></div><button class="button compact" id="process-picker-button">${icon("process")} ${settings.choose}</button></div>` : ""}
-        ${switchSetting(settings.launchAtLogin, settings.launchAtLoginHelp, "launchAtLogin", state.settings.launchAtLogin)}
-        ${switchSetting(settings.closeToTray, settings.closeToTrayHelp, "closeToTray", state.settings.closeToTray)}
-        ${switchSetting(settings.sync, syncHelp(), "syncSettings", state.settings.syncSettings)}
-        ${switchSetting(settings.presence, settings.presenceHelp, "sharePresence", state.settings.sharePresence)}
-        ${switchSetting(settings.sleepAtHome, settings.sleepAtHomeHelp, "sleepAtHome", state.settings.sleepAtHome)}
-        ${switchSetting(settings.trayIcon, settings.trayIconHelp, "showTrayIcon", state.settings.showTrayIcon)}
-        ${switchSetting(settings.telemetry, settings.telemetryHelp, "connectionTelemetry", state.settings.connectionTelemetry)}
-        ${selectSetting(settings.theme, settings.themeHelp, "theme", state.settings.theme, [["system",settings.themeSystem],["dark",settings.themeDark],["light",settings.themeLight],["amoled","AMOLED"]])}
-        ${selectSetting(settings.language, settings.languageHelp, "language", state.settings.language ?? "auto", [["auto", settings.languageAuto], ["ru", "Русский"], ["en", "English"]])}
-        ${selectSetting(settings.updateChannel, settings.updateChannelHelp, "update-channel", state.settings.updateChannel ?? "stable", [["stable", settings.updateStable], ["beta", settings.updateBeta]], ["checking", "downloading", "downloaded", "installing"].includes(state.update.status))}
-        ${switchSetting(settings.advancedMode, settings.advancedModeHelp, "advancedMode", state.settings.advancedMode === true)}
+  if (activeTab === "settings") return renderSettingsPanel();
+  if (activeTab === "devices") return renderRemoteDevices();
+  if (activeTab === "drop") return renderDrop();
+
+  const { profile } = copy;
+  const { account } = state;
+  const name = account?.userLabel || "Levik Account";
+  const selected = account?.subscriptions.find((item) => item.uuid === state?.selectedSubscriptionId) ?? account?.subscriptions[0];
+  const count = selected && selected.devicesAvailable !== false ? String(selected.devices.used) : "";
+  const cabinet = `<button class="button pn-link" id="cabinet-button">${glyph("arrowUpRight", 18)} ${profile.cabinet}</button>`;
+  const homeRoad = renderHomeRoad();
+  return `<section class="pn-page pn-profile">
+    ${panelHeader(copy.shell.profile, cabinet)}
+    <div class="pn-grid">
+      <div class="pn-stack">
+        ${account?.subscriptions.map(subscriptionCard).join("") || `<section class="pn-box pn-no-plan">
+          ${panelOrb(glyph("layers", 34))}<h2>${account ? profile.noSubs : "Levik Account"}</h2>
+          ${account ? "" : `<p>${profile.offline}</p>`}
+          <button class="button primary" id="access-retry" ${state.busy ? "disabled" : ""}>${glyph("refresh")} ${panelText("Обновить данные", "Refresh account")}</button>
+        </section>`}
+      </div>
+      <div class="pn-stack pn-options">
+        <section class="pn-box pn-group">
+          <div class="pn-user"><span class="pn-avatar">${escapeHtml(Array.from(name)[0]?.toUpperCase() ?? "L")}</span>
+            <div class="pn-copy"><h2>${escapeHtml(name)}</h2><small>${account ? profile.accountSynced : "Levik Account"}</small></div>
+            <button class="button icon-button" id="refresh-button" aria-label="${panelText("Обновить данные аккаунта", "Refresh account")}" ${state.busy ? "disabled" : ""}>${glyph("refresh", 18)}</button>
+          </div>
+          ${panelRow(glyph("devices"), features.remote.title, 'data-tab="devices"', "blue", count)}
+          ${panelRow(icon("qr"), copy.pairing.connect, 'id="panel-connect-device" data-tab="devices"', "aqua")}
+        </section>
+        <section class="pn-box pn-group">
+          ${state.account && state.drop.available ? panelRow(glyph("send"), "LevikDrop", 'data-tab="drop"', "blue") : ""}
+          ${renderGuestEntry()}
+          ${homeRoad ? `<details id="panel-home-road" ${panelHomeOpen ? "open" : ""}>
+            <summary class="pn-row"><span class="pn-icon purple">${icon("home")}</span><span class="pn-copy">${copy.road.title}</span>${glyph("chevron", 17)}</summary>
+            ${homeRoad}</details>` : ""}
+        </section>
+        <section class="pn-box pn-group">
+          ${panelRow(glyph("split"), copy.rules.title, 'id="service-routes-button"', "aqua")}
+          ${panelRow(glyph("settings"), copy.settings.title, 'data-tab="settings"')}
+          ${panelRow(glyph("help"), profile.support, 'id="support-button"')}
+        </section>
+        <button class="pn-leave" id="logout-button">${panelText("Выйти на этом устройстве", "Sign out on this device")}</button>
+      </div>
+    </div>
+  </section>`;
+}
+
+let panelHomeOpen = false;
+
+function renderSettingsPanel(): string {
+  const tabs: Array<readonly [PanelSection, string, string]> = [
+    ["general", panelText("Основные", "General"), glyph("settings")],
+    ["security", panelText("Защита", "Protection"), glyph("shield")],
+    ["routes", panelText("Маршруты", "Routing"), glyph("split")],
+    ["appearance", copy.settings.theme, glyph("palette")],
+  ];
+  return `<section class="pn-page">
+    ${panelHeader(copy.settings.title)}
+    <div class="pn-settings">
+      <nav class="pn-tabs" aria-label="${copy.settings.title}">
+        ${tabs.map(([key, title, mark]) => `<button id="panel-${key}" data-panel-section="${key}" aria-pressed="${panelSection === key}">${mark} ${title}</button>`).join("")}
+      </nav>
+      <div class="pn-stack" id="panel-settings-body">${renderPanelSection()}</div>
+    </div>
+  </section>`;
+}
+
+function renderPanelSection(): string {
+  if (!state) return "";
+  const s = copy.settings;
+  const value = state.settings;
+  switch (panelSection) {
+    case "general":
+      return `<section class="pn-box pn-settings-card"><h2>${panelText("Приложение", "App")}</h2>
+        ${switchSetting(s.launchAtLogin, s.launchAtLoginHelp, "launchAtLogin", value.launchAtLogin)}
+        ${switchSetting(s.autoConnect, s.autoConnectHelp, "autoConnectOnLaunch", value.autoConnectOnLaunch)}
+        ${switchSetting(s.closeToTray, s.closeToTrayHelp, "closeToTray", value.closeToTray)}
+        ${switchSetting(s.trayIcon, s.trayIconHelp, "showTrayIcon", value.showTrayIcon)}
+        ${selectSetting(s.language, s.languageHelp, "language", value.language ?? "auto", [["auto", s.languageAuto], ["ru", "Русский"], ["en", "English"]])}
+      </section>
+      <section class="pn-box pn-settings-card"><h2>${panelText("Обновления", "Updates")}</h2>
+        ${switchSetting(s.autoUpdate, s.autoUpdateHelp, "autoInstallUpdates", value.autoInstallUpdates ?? false)}
+        ${selectSetting(s.updateChannel, s.updateChannelHelp, "update-channel", value.updateChannel ?? "stable", [["stable", s.updateStable], ["beta", s.updateBeta]], ["checking", "downloading", "downloaded", "installing"].includes(state.update.status))}
         ${updateSetting()}
-      </div></section>
-    </div>`;
+      </section>`;
+    case "security":
+      return `<section class="pn-box pn-settings-card"><h2>${panelText("Соединение", "Connection")}</h2>
+        ${switchSetting(s.reconnect, s.reconnectHelp, "autoReconnect", value.autoReconnect)}
+        ${switchSetting("Kill Switch", s.killSwitchHelp, "killSwitch", value.killSwitch)}
+        ${switchSetting("DNS over HTTPS", s.dohHelp, "useDoh", value.useDoh)}
+        ${switchSetting(s.preventDnsLeaks, s.preventDnsLeaksHelp, "preventDnsLeaks", value.preventDnsLeaks)}
+        <details class="advanced-settings" id="advanced-settings" ${advancedSettingsOpen ? "open" : ""}>
+          <summary>${s.advanced}</summary>
+          <label class="setting-row" for="dns-server"><span><span class="setting-name">${s.dns}</span><span class="setting-help">${value.useDoh ? s.dohServerHelp : s.dnsServerHelp}</span></span><input id="dns-server" class="dns-server-input" value="${escapeAttribute(value.dnsServer)}" list="dns-presets" inputmode="decimal" maxlength="15"></label>
+          <datalist id="dns-presets"><option value="1.1.1.1">Cloudflare</option><option value="8.8.8.8">Google</option><option value="94.140.14.14">AdGuard</option><option value="9.9.9.9">Quad9</option></datalist>
+          ${switchSetting("Anti-DPI", s.antiDpiHelp, "antiDpiEnabled", value.antiDpiEnabled)}
+        </details>
+      </section>
+      <section class="pn-box pn-settings-card"><h2>${panelText("Приватность", "Privacy")}</h2>
+        ${switchSetting(s.telemetry, s.telemetryHelp, "connectionTelemetry", value.connectionTelemetry)}
+        ${switchSetting(s.presence, s.presenceHelp, "sharePresence", value.sharePresence)}
+      </section>`;
+    case "routes":
+      return `<section class="pn-box pn-settings-card"><h2>${panelText("Как направлять трафик", "Traffic routing")}</h2>
+        ${selectSetting(s.routing, s.routingHelp, "routing-mode", value.routingMode, [["global",s.routeAll],["bypassRu",s.routeOutside],["blockedOnly",s.routeSelected]])}
+        ${selectSetting(s.splitTunnel, s.splitTunnelHelp, "split-tunnel-mode", value.splitTunnelMode, [["off",s.splitOff],["bypass",s.splitBypass],["only",s.splitOnly]])}
+        ${value.splitTunnelMode !== "off" ? `<div class="setting-row"><div><div class="setting-name">${s.apps}</div><div class="setting-help">${value.splitTunnelProcesses.length ? `${s.selected} ${value.splitTunnelProcesses.length}` : s.chooseAppsHint}</div></div><button class="button compact" id="process-picker-button">${icon("process")} ${s.choose}</button></div>` : ""}
+      </section>
+      ${renderServiceRoutes()}
+      <section class="pn-box pn-settings-card"><h2>${panelText("Дополнительно", "Advanced")}</h2>
+        ${switchSetting(s.advancedMode, s.advancedModeHelp, "advancedMode", value.advancedMode === true)}
+        ${switchSetting(s.sleepAtHome, s.sleepAtHomeHelp, "sleepAtHome", value.sleepAtHome)}
+        ${switchSetting(s.sync, syncHelp(), "syncSettings", value.syncSettings)}
+      </section>`;
+    case "appearance": {
+      const current = value.theme === "system" ? "system" : value.theme === "light" ? "light" : "dark";
+      return `<section class="pn-box pn-settings-card"><h2>${panelText("Тема приложения", "App theme")}</h2>
+        <div class="pn-themes" role="group" aria-label="${s.theme}">
+          ${(["dark", "light"] as const).map((theme) => `<button class="pn-swatch" id="panel-theme-${theme}" data-panel-theme="${theme}" aria-pressed="${theme === current}">
+            <span class="pn-sample ${theme}" aria-hidden="true">
+              <span class="pn-mini-nav"><span class="levik-mark"></span><i></i><i></i><i></i></span>
+              <span class="pn-mini-home"><span>${glyph("power", 26)}</span><i></i></span>
+            </span>
+            <span class="pn-caption">${theme === "light" ? s.themeLight : s.themeDark}<i>${theme === current ? glyph("check", 16) : ""}</i></span>
+          </button>`).join("")}
+        </div>
+        <button type="button" class="setting-row pn-toggle" role="switch" aria-checked="${current === "system"}" id="panel-theme-system" data-panel-theme="system">
+          <span class="pn-icon blue">${glyph("laptop")}</span>
+          <span><span class="setting-name">${panelText("Как в системе", "Use system theme")}</span><span class="setting-help">${panelText("Менять тему вместе с macOS", "Follow macOS appearance")}</span></span>
+          <span class="switch ${current === "system" ? "on" : ""}" aria-hidden="true"></span>
+        </button>
+      </section>
+      <p class="pn-note">${glyph("laptop", 17)} ${panelText("Оформление меняется только на этом компьютере.", "Appearance changes only on this computer.")}</p>`;
+    }
+  }
+}
+
+function bindPanels(): void {
+  document.querySelectorAll<HTMLButtonElement>("[data-panel-command]").forEach((button) => listen(button, "click", () => {
+    const command = REMOTE_COMMANDS.find((item) => item === button.dataset.panelCommand);
+    const device = state?.remote.devices.find((item) => item.deviceId === button.dataset.panelTarget);
+    if (!device || !device.remote || device.current || !state?.account || !command || remoteSending !== null) return;
+    const latest = latestRemoteCommand(device.deviceId);
+    if (latest && !isFinalState(latest.state)) return;
+    openRemoteDialog(device.deviceId);
+    void sendRemoteCommand(device.deviceId, command);
+  }));
+  const road = document.querySelector<HTMLDetailsElement>("#panel-home-road");
+  listen(road, "toggle", () => { if (road) panelHomeOpen = road.open; });
+  document.getElementById("panel-connect-device")?.addEventListener("click", () => {
+    queueMicrotask(() => {
+      const pairing = document.querySelector<HTMLElement>(".pairing-card");
+      pairing?.scrollIntoView?.({ block: "nearest" });
+      pairing?.querySelector<HTMLButtonElement>('[data-pairing-mode][aria-pressed="true"]')?.focus({ preventScroll: true });
+    });
+  }, { capture: true, signal: eventBindings.signal });
+  document.querySelectorAll<HTMLButtonElement>("[data-panel-section]").forEach((button) => listen(button, "click", () => {
+    const section = button.dataset.panelSection;
+    if (section !== "general" && section !== "security" && section !== "routes" && section !== "appearance") return;
+    panelSection = section;
+    render(false);
+  }));
+  document.querySelectorAll<HTMLButtonElement>("[data-panel-theme]").forEach((button) => listen(button, "click", () => {
+    const choice = button.dataset.panelTheme;
+    if (!state || (choice !== "system" && choice !== "dark" && choice !== "light")) return;
+    const theme = choice === "system" && state.settings.theme === "system"
+      ? document.documentElement.dataset.theme === "light" ? "light" : "dark"
+      : choice;
+    if (theme !== state.settings.theme) void run(() => window.levik.updateSettings({ theme }));
+  }));
 }
 
 const TELEMETRY_DETAILS_URL = "https://leviknet.org/legal/privacy#connection-telemetry";
@@ -663,49 +775,140 @@ function renderTelemetryNotice(): string {
 }
 
 function subscriptionCard(subscription: NonNullable<AppSnapshot["account"]>["subscriptions"][number]): string {
-  const profile = copy.profile;
+  const { profile } = copy;
   const selected = state?.selectedSubscriptionId === subscription.uuid;
-  const limit = subscription.traffic.limitBytes;
-  const percent = limit > 0 ? Math.min(100, Math.round(subscription.traffic.usedBytes / limit * 100)) : 0;
-  return `<div class="subscription-wrap"><button class="subscription ${selected ? "selected" : ""}" data-subscription-id="${escapeAttribute(subscription.uuid)}"><span class="subscription-head"><span class="subscription-title">${escapeHtml(subscription.title)}</span><span class="badge">${escapeHtml(subscriptionLabel(subscription, desktopLocale))}</span></span>${subscription.lteStatus === "unknown" ? "" : `<span class="progress" role="progressbar" aria-label="${profile.usedTraffic}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span class="progress-fill ${subscription.traffic.usedBytes > 0 ? "has-usage" : ""}" data-progress="${percent}"></span></span>`}<span class="subscription-meta"><span>${subscription.lteStatus === "unknown" ? (desktopLocale === "en" ? "Allowance unknown" : "Лимит не подтверждён") : `${formatBytes(subscription.traffic.usedBytes)} ${profile.of} ${limit > 0 ? formatBytes(limit) : "∞"}`}</span><span>${subscription.devicesAvailable === false ? (desktopLocale === "en" ? "Devices unavailable" : "Нет данных об устройствах") : `${subscription.devices.used}/${subscription.devices.limit} ${profile.devicesCount}`}</span></span></button><div class="subscription-actions"><button class="button compact" data-devices-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("devices")} ${profile.devices}</button>${subscription.shield.supported ? `<button class="button compact" data-shield-subscription-id="${escapeAttribute(subscription.uuid)}" data-shield-enabled="${subscription.shield.enabled}">${icon("shield")} Shield: ${subscription.shield.enabled ? profile.shieldOn : profile.shieldOff}</button>` : ""}${subscription.actions.renew ? `<button class="button compact" data-renew-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("renew")} ${profile.renew}</button>` : ""}</div></div>`;
+  const id = escapeAttribute(subscription.uuid);
+  const { traffic, devices } = subscription;
+  const expires = subscription.expireAt ? new Date(subscription.expireAt) : null;
+  const status = escapeHtml(subscriptionLabel(subscription, desktopLocale));
+  const until = expires && Number.isFinite(expires.getTime())
+    ? panelText("До ", "Until ") + expires.toLocaleDateString(desktopLocale, { day: "numeric", month: "long", year: "numeric" })
+    : "";
+  const usage = subscription.lteStatus === "unknown"
+    ? panelText("Лимит не подтверждён", "Allowance unknown")
+    : `${formatBytes(traffic.usedBytes)} ${profile.of} ${traffic.limitBytes > 0 ? formatBytes(traffic.limitBytes) : "∞"}`;
+  const meter = (label: string, value: string, used: number, limit: number): string => {
+    const percent = limit > 0 ? Math.max(0, Math.min(100, Math.round(100 * used / limit))) : 0;
+    return `<div class="pn-quota"><span>${label}</span><b>${value}</b></div>
+      ${limit > 0 ? `<div class="progress" role="progressbar" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span class="progress-fill" data-progress="${percent}"></span></div>` : ""}`;
+  };
+  return `<article class="subscription-wrap pn-subscription">
+    <button class="pn-pass" data-subscription-id="${id}" aria-pressed="${selected}">
+      <span>${glyph("layers", 21)} <b>${escapeHtml(subscription.title)}</b>${glyph(selected ? "check" : "arrowUpRight", 20)}</span>
+      <strong>${until || status}</strong>
+      <span>${glyph("shield", 18)} ${until ? status : panelText("Срок не указан", "No expiry date listed")}</span>
+    </button>
+    <div class="pn-box pn-allowance">
+      <h2>${panelText("Подписка", "Subscription")}</h2>
+      ${meter(profile.usedTraffic, usage, traffic.usedBytes, subscription.lteStatus === "unknown" ? 0 : traffic.limitBytes)}
+      ${subscription.devicesAvailable !== false
+        ? meter(profile.devices, `${devices.used} ${profile.of} ${devices.limit}`, devices.used, devices.limit)
+        : meter(profile.devices, panelText("Нет данных", "Unavailable"), 0, 0)}
+      <div class="pn-actions">
+        <button class="button compact" data-devices-subscription-id="${id}">${glyph("devices", 18)} ${profile.devices}</button>
+        ${subscription.shield.supported ? `<button class="button compact" data-shield-subscription-id="${id}" data-shield-enabled="${subscription.shield.enabled}" aria-pressed="${subscription.shield.enabled}">${glyph("shield", 18)} Shield · ${subscription.shield.enabled ? profile.shieldOn : profile.shieldOff}</button>` : ""}
+      </div>
+      ${subscription.actions.renew ? `<button class="button primary" data-renew-subscription-id="${id}">${panelText("Управление подпиской", "Manage subscription")}</button>` : ""}
+    </div>
+  </article>`;
 }
 
 // Guest mode lives in Profile; the login screen keeps its own entry for people without a subscription.
 function renderGuestEntry(): string {
   if (!state) return "";
-  return `<section class="section card" aria-labelledby="guest-entry-title"><div class="section-head"><div><h2 class="card-title" id="guest-entry-title">${copy.profile.guest}</h2><div class="card-caption">${copy.profile.guestHint}</div></div><button class="button" id="guest-open" ${state.busy ? "disabled" : ""}>${copy.profile.open}</button></div></section>`;
+  return panelRow(glyph("wifi"), copy.profile.guest, `id="guest-open" title="${escapeAttribute(copy.profile.guestHint)}" ${state.busy ? "disabled" : ""}`, "aqua");
 }
 
 function renderRemoteDevices(): string {
-  if (!state?.account) return "";
-  const remote = state.remote;
+  if (!state) return "";
+  const { account, remote } = state;
+  const current = remote.devices.find((device) => device.current);
   const others = remote.devices.filter((device) => !device.current);
-  const list = remote.loadedAt === null
-    ? `<div class="empty">${remoteLoading ? loadingSkeleton(features.device.loading) : features.remote.error}</div>`
-    : others.length
-      ? `<div class="device-list remote-devices">${others.map(remoteDeviceRow).join("")}</div>`
-      : `<div class="empty">${features.device.empty}</div>`;
-  return `<section class="section card" aria-labelledby="remote-devices-title"><div class="section-head"><div><h2 class="card-title" id="remote-devices-title">${features.remote.title}</h2><div class="card-caption">${features.remote.description}</div></div><button class="button icon-button" id="remote-refresh-button" aria-label="${features.remote.refresh}" ${remoteLoading ? "disabled" : ""}>${icon("refresh")}</button></div>${list}</section>`;
+  const target = others.find((device) => device.remote);
+  const refresh = account ? `<button class="button icon-button" id="remote-refresh-button" aria-label="${features.remote.refresh}" ${remoteLoading ? "disabled" : ""}>${glyph("refresh")}</button>` : "";
+  const list = !account
+    ? `<p>${copy.profile.offline}</p>`
+    : remote.loadedAt === null
+      ? `<div class="empty">${remoteLoading ? loadingSkeleton(features.device.loading) : features.remote.error}</div>`
+      : others.length ? `<div class="remote-devices">${others.map(remoteDeviceRow).join("")}</div>` : `<p>${features.device.empty}</p>`;
+  return `<section class="pn-page pn-devices" aria-labelledby="remote-devices-title">
+    ${panelHeader(features.remote.title, refresh, "remote-devices-title")}
+    <div class="pn-grid">
+      <div class="pn-stack">
+        ${account && current ? `<section class="pn-box"><h2>${panelText("Этот компьютер", "This computer")}</h2>${remoteDeviceRow(current)}</section>` : ""}
+        <section class="pn-box"><h2>${panelText("Другие устройства", "Other devices")}</h2>${list}</section>
+        <p class="pn-note">${glyph("shield", 18)} ${features.remote.description}</p>
+        ${account?.subscriptions.length ? `<section class="pn-box pn-group">${account.subscriptions.map((sub) =>
+          panelRow(glyph("layers"), escapeHtml(sub.title), `data-devices-subscription-id="${escapeAttribute(sub.uuid)}"`, "purple",
+            sub.devicesAvailable === false ? copy.profile.devices : `${sub.devices.used} / ${sub.devices.limit}`)).join("")}</section>` : ""}
+      </div>
+      <div class="pn-stack">
+        ${account && target ? panelRemotePreview(target) : ""}
+        ${pairingUi.renderConnectDevice()}
+      </div>
+    </div>
+  </section>`;
+}
+
+function panelRemotePreview(device: RemoteDevice): string {
+  const latest = latestRemoteCommand(device.deviceId);
+  const pending = remoteSending !== null || (latest && !isFinalState(latest.state));
+  const actions = REMOTE_COMMANDS.map((command) => panelRow(
+    icon(REMOTE_COMMAND_ICONS[command]), escapeHtml(remoteCommandLabel(command, desktopLocale)),
+    `data-panel-command="${command}" data-panel-target="${escapeAttribute(device.deviceId)}" ${pending ? "disabled" : ""}`,
+    command === "connect" ? "blue" : command === "collect_diagnostics" ? "aqua" : "",
+  )).join("");
+  return `<section class="pn-box pn-feature pn-preview" id="panel-remote-${escapeAttribute(device.deviceId)}">
+    ${panelOrb(glyph(device.platform === "android" ? "phone" : "laptop", 34))}
+    <h2>${escapeHtml(device.name)}</h2>
+    <p>${REMOTE_PLATFORM_LABELS[device.platform]} · ${device.online ? features.remote.online : features.remote.offline}</p>
+    <div class="pn-group">${actions}</div>
+    ${latest ? `<p>${escapeHtml(remoteStatusText(latest, device, desktopLocale))}</p>` : ""}
+  </section>`;
 }
 
 // LevikDrop, docs/levik-drop.md: the profile section; the corner card and the drop zone are in dropUi.ts.
 
 function renderDrop(): string {
   const drop = state?.drop;
-  if (!state?.account || !drop?.available) return "";
-  const devices = drop.devices.length
-    ? `<div class="device-list drop-devices">${drop.devices.map(dropDeviceRow).join("")}</div>`
-    : `<div class="empty">${drop.loadedAt === null ? loadingSkeleton(features.device.loading) : features.device.empty}</div>`;
+  const refresh = `<button class="button icon-button" id="drop-refresh-button" aria-label="${features.drop.refresh}">${glyph("refresh")}</button>`;
+  if (!state?.account || !drop?.available) {
+    return `<section class="pn-page">${panelHeader("LevikDrop", state?.account ? refresh : "")}
+      <section class="pn-box pn-feature">${panelOrb(glyph("send", 34))}
+      <p>${drop?.error ? escapeHtml(drop.error) : state?.account ? panelText("Передача файлов пока недоступна.", "File transfer is currently unavailable.") : copy.profile.offline}</p>
+      </section></section>`;
+  }
+  const devices = drop.devices.length ? drop.devices.map(dropDeviceRow).join("")
+    : `<div class="empty">${drop.loadedAt === null && !drop.error ? loadingSkeleton(features.device.loading) : features.device.empty}</div>`;
   const quota = drop.quota
     ? features.drop.quota(formatDropBytes(drop.quota.usedBytes, desktopLocale), formatDropBytes(drop.quota.limitBytes, desktopLocale))
     : "";
   const transfers = drop.transfers.slice(0, 12);
-  return `<section class="section card" aria-labelledby="drop-title"><div class="section-head"><div><h2 class="card-title" id="drop-title">${features.drop.title}</h2><div class="card-caption">${features.drop.intro(drop.limits.maxFiles, formatDropBytes(drop.limits.maxBytes, desktopLocale))}</div></div><button class="button icon-button" id="drop-refresh-button" aria-label="${features.drop.refresh}">${icon("refresh")}</button></div>
-    ${devices}
-    <div class="settings-list"><div class="setting-row"><div><div class="setting-name">${features.drop.folder}</div><div class="setting-help drop-folder">${escapeHtml(drop.folder)}</div></div><button class="button compact" id="drop-folder-button">${icon("browse")} ${features.drop.change}</button></div></div>
-    ${quota ? `<p class="card-caption">${escapeHtml(quota)}</p>` : ""}
-    ${drop.error ? `<p class="card-caption drop-error" role="status">${escapeHtml(drop.error)}</p>` : ""}
-    ${transfers.length ? `<h3 class="drop-subtitle">${features.drop.history}</h3><div class="drop-transfers">${transfers.map(dropTransferRow).join("")}</div>` : ""}
+  return `<section class="pn-page pn-drop" aria-labelledby="drop-title">
+    ${panelHeader("LevikDrop", refresh, "drop-title")}
+    <div class="pn-grid">
+      <div class="pn-stack">
+        <section class="pn-box pn-feature">
+          ${panelOrb(glyph("send", 33))}
+          <h2>${features.drop.send}</h2><p>${panelText("Выберите устройство для отправки.", "Choose a receiving device.")}</p>
+          <div class="pn-group drop-devices">${devices}</div>
+          ${drop.error ? `<p class="drop-error" role="status">${escapeHtml(drop.error)}</p>` : ""}
+        </section>
+        <p class="pn-note">${glyph("shield", 18)} ${escapeHtml(features.drop.intro(drop.limits.maxFiles, formatDropBytes(drop.limits.maxBytes, desktopLocale)))}</p>
+      </div>
+      <div class="pn-stack">
+        <section class="pn-box"><h2>${features.drop.history}</h2>
+          ${transfers.length ? `<div class="drop-transfers">${transfers.map(dropTransferRow).join("")}</div>`
+            : `<p>${panelText("Здесь появятся отправленные и полученные файлы.", "Sent and received files will appear here.")}</p>`}
+        </section>
+        <div class="pn-box pn-group">
+          <button class="pn-row" id="drop-folder-button"><span class="pn-icon blue">${icon("browse")}</span>
+            <span class="pn-copy">${features.drop.folder}<small class="drop-folder">${escapeHtml(drop.folder)}</small></span>
+            <span class="pn-value">${features.drop.change}</span>${glyph("chevron", 17)}</button>
+        </div>
+        ${quota ? `<p class="pn-note">${glyph("globe", 18)} ${escapeHtml(quota)}</p>` : ""}
+      </div>
+    </div>
   </section>`;
 }
 
@@ -713,7 +916,15 @@ function dropDeviceRow(device: DropDevice): string {
   const busy = false; // Relay concurrency is checked after route discovery.
   const disabled = !device.ready || busy || dropSendingTo !== null;
   const online = device.ready && device.supported;
-  return `<div class="device-row drop-device"><span class="process-icon">${icon("devices")}<span class="drop-presence ${online ? "online" : ""}" aria-hidden="true"></span></span><span class="process-copy"><span class="process-name">${escapeHtml(device.name)}</span><span class="process-path">${REMOTE_PLATFORM_LABELS[device.platform]} · <span class="presence ${device.ready ? "online" : ""}">${escapeHtml(dropDeviceStatus(device, busy, desktopLocale))}</span></span></span><button class="button compact" data-drop-send="${escapeAttribute(device.deviceId)}" aria-label="${features.drop.sendTo} ${escapeAttribute(device.name)}" ${disabled ? "disabled" : ""}>${dropSendingTo === device.deviceId ? `<span class="spinner"></span>` : icon("upload")} ${features.drop.send}</button></div>`;
+  return `<button class="pn-row drop-device" data-drop-send="${escapeAttribute(device.deviceId)}"
+    aria-label="${features.drop.sendTo} ${escapeAttribute(device.name)}" ${disabled ? "disabled" : ""}>
+    <span class="pn-icon blue">${glyph(device.platform === "android" ? "phone" : "laptop")}</span>
+    <span class="pn-copy">${escapeHtml(device.name)}
+      <small>${REMOTE_PLATFORM_LABELS[device.platform]} · ${escapeHtml(dropDeviceStatus(device, busy, desktopLocale))}</small>
+    </span>
+    ${online ? '<span class="pn-online" aria-hidden="true"></span>' : ""}
+    ${dropSendingTo === device.deviceId ? '<span class="spinner"></span>' : glyph("chevron", 17)}
+  </button>`;
 }
 
 function dropTransferRow(transfer: DropTransfer): string {
@@ -853,14 +1064,19 @@ function homeRoadStatus(road: NonNullable<AppSnapshot["homeRoad"]>): string {
 }
 
 function remoteDeviceRow(device: RemoteDevice): string {
+  const known = device.remote && !device.current;
+  const mark = glyph(device.platform === "android" ? "phone" : "laptop");
   const presence = device.online
-    ? `<span class="presence online">${features.remote.online}${device.vpnConnected ? ` · ${features.remote.vpnOn}${device.country ? ` · ${escapeHtml(device.country)}` : ""}` : " · " + features.remote.vpnOff}</span>`
-    : `<span class="presence">${features.remote.offline}</span>`;
+    ? [features.remote.online, device.vpnConnected ? features.remote.vpnOn : features.remote.vpnOff, device.vpnConnected && device.country ? escapeHtml(device.country) : ""].filter(Boolean).join(" · ")
+    : features.remote.offline;
   const meta = [REMOTE_PLATFORM_LABELS[device.platform], device.appVersion ? `${features.remote.version} ${escapeHtml(device.appVersion)}` : ""].filter(Boolean).join(" · ");
-  const action = device.remote
-    ? `<button class="button compact" data-remote-device-id="${escapeAttribute(device.deviceId)}" aria-label="${features.remote.control}: ${escapeAttribute(device.name)}">${icon("remote")} ${features.remote.control}</button>`
-    : `<span class="remote-unavailable">${features.remote.controlUnavailable}</span>`;
-  return `<div class="device-row"><span class="process-icon">${icon("devices")}</span><span class="process-copy"><span class="process-name">${escapeHtml(device.name)}</span><span class="process-path">${meta} · ${presence}</span></span>${action}</div>`;
+  const summary = `<span class="pn-icon blue">${mark}</span>
+    <span class="pn-copy">${escapeHtml(device.name)}<small>${meta} · ${presence}</small>
+      ${!device.remote && !device.current ? `<small>${features.remote.controlUnavailable}</small>` : ""}</span>
+    ${device.online ? '<span aria-hidden="true" class="pn-online"></span>' : ""}`;
+  return known
+    ? `<button class="pn-row" data-remote-device-id="${escapeAttribute(device.deviceId)}" aria-label="${features.remote.control}: ${escapeAttribute(device.name)} · ${meta} · ${presence}">${summary}${glyph("chevron", 17)}</button>`
+    : `<div class="pn-row">${summary}</div>`;
 }
 
 function latestRemoteCommand(deviceId: string): IssuedCommand | undefined {
@@ -991,7 +1207,7 @@ function renderProcessDialog(): string {
   return `<div class="dialog-backdrop" id="process-dialog-backdrop">
     <section class="process-dialog card" role="dialog" aria-modal="true" aria-labelledby="process-dialog-title">
       <header class="dialog-header"><div><h2 id="process-dialog-title">${settings.processTitle}</h2><p>${settings.processHelp}</p></div><button class="button icon-button" id="close-process-dialog" aria-label="${settings.close}">${icon("close")}</button></header>
-      <label class="process-search"><span>${icon("search")}</span><input id="process-search-input" type="search" placeholder="${settings.processSearchHint}" autocomplete="off" value="${escapeAttribute(processSearchQuery)}" ${processDialogLoading ? "disabled" : ""} /></label>
+      <label class="process-search"><span>${icon("search")}</span><input id="process-search-input" type="search" aria-label="${settings.processSearchHint}" placeholder="${settings.processSearchHint}" autocomplete="off" value="${escapeAttribute(processSearchQuery)}" ${processDialogLoading ? "disabled" : ""} /></label>
       ${processDialogLoading ? loadingSkeleton(settings.processLoading) : processList.length ? `<div class="process-list">${processList.map((item) => `<button class="process-row ${selected.has(item.path ?? item.name) ? "selected" : ""}" data-process-name="${escapeAttribute(item.path ?? item.name)}" data-process-filter="${escapeAttribute(`${item.name} ${item.path ?? ""}`.toLocaleLowerCase("ru"))}" aria-pressed="${selected.has(item.path ?? item.name)}"><span class="process-icon">${icon("process")}</span><span class="process-copy"><span class="process-name">${escapeHtml(item.name)}</span><span class="process-path">${escapeHtml(item.path ?? settings.processStatus.idle)}</span></span><span class="process-check">${selected.has(item.path ?? item.name) ? icon("check") : ""}</span></button>`).join("")}</div>` : `<div class="empty">${settings.emptyProcesses}</div>`}
       <footer class="dialog-actions"><button class="button" id="browse-executable-button">${icon("browse")} ${settings.browse}</button><span class="dialog-spacer"></span><button class="button" id="cancel-process-dialog">${copy.login.cancel}</button><button class="button primary" id="save-process-dialog" ${processDialogLoading ? "disabled" : ""}>${icon("save")} ${settings.save}</button></footer>
     </section>
@@ -1005,7 +1221,7 @@ function renderDevicesDialog(subscriptionId: string): string {
     return "";
   }
   const profile = copy.profile;
-  return `<div class="dialog-backdrop" id="devices-dialog-backdrop"><section class="process-dialog card" role="dialog" aria-modal="true" aria-labelledby="devices-dialog-title"><header class="dialog-header"><div><h2 id="devices-dialog-title">${profile.devicesTitle}</h2>${subscription.devicesAvailable === false ? "" : `<p>${profile.slotsUsed} ${subscription.devices.used} ${profile.of} ${subscription.devices.limit}</p>`}</div><button class="button icon-button" id="close-devices-dialog" aria-label="${copy.settings.close}">${icon("close")}</button></header><div class="device-list">${subscription.devicesAvailable === false ? `<div class="empty">${desktopLocale === "en" ? "Could not load devices. Refresh your account." : "Не удалось загрузить список устройств. Обновите данные аккаунта."}</div>` : subscription.devices.items.length ? subscription.devices.items.map((device) => `<div class="device-row"><span class="process-icon">${icon("devices")}</span><span class="process-copy"><span class="process-name">${escapeHtml(device.label)}</span><span class="process-path">${escapeHtml(device.id)}</span></span>${subscription.actions.revokeDevice ? `<button class="button compact danger" data-revoke-device-id="${escapeAttribute(device.id)}" data-revoke-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("unlink")} ${profile.unlink}</button>` : ""}</div>`).join("") : `<div class="empty">${profile.noDevices}</div>`}</div><footer class="dialog-actions"><button class="button" id="close-devices-dialog-footer">${copy.settings.close}</button></footer></section></div>`;
+  return `<div class="dialog-backdrop" id="devices-dialog-backdrop"><section class="process-dialog card" role="dialog" aria-modal="true" aria-labelledby="devices-dialog-title"><header class="dialog-header"><div><h2 id="devices-dialog-title">${profile.devicesTitle}</h2>${subscription.devicesAvailable === false ? "" : `<p>${profile.slotsUsed} ${subscription.devices.used} ${profile.of} ${subscription.devices.limit}</p>`}</div><button class="button icon-button" id="close-devices-dialog" aria-label="${copy.settings.close}">${icon("close")}</button></header><div class="device-list">${subscription.devicesAvailable === false ? `<div class="empty">${desktopLocale === "en" ? "Could not load devices. Refresh your account." : "Не удалось загрузить список устройств. Обновите данные аккаунта."}</div>` : subscription.devices.items.length ? subscription.devices.items.map((device) => `<div class="device-row"><span class="process-icon">${glyph("devices", 19)}</span><span class="process-copy"><span class="process-name">${escapeHtml(device.label)}</span><span class="process-path">${escapeHtml(subscription.title)}</span></span>${subscription.actions.revokeDevice ? `<button class="button compact danger" data-revoke-device-id="${escapeAttribute(device.id)}" data-revoke-subscription-id="${escapeAttribute(subscription.uuid)}">${icon("unlink")} ${profile.unlink}</button>` : ""}</div>`).join("") : `<div class="empty">${profile.noDevices}</div>`}</div><footer class="dialog-actions"><button class="button" id="close-devices-dialog-footer">${copy.settings.close}</button></footer></section></div>`;
 }
 
 /** The number of a sign-in in progress and the ways to approve it. */
@@ -1084,26 +1300,75 @@ function renderSupportDialog(): string {
 }
 
 function switchSetting(name: string, help: string, key: keyof AppSettings, enabled: boolean): string {
-  return `<div class="setting-row"><div><div class="setting-name">${name}</div><div class="setting-help">${help}</div></div><button class="switch ${enabled ? "on" : ""}" role="switch" aria-checked="${enabled}" data-setting="${key}" aria-label="${name}"></button></div>`;
+  const mark = key === "launchAtLogin" ? glyph("power")
+    : key === "autoReconnect" || key === "syncSettings" ? glyph("refresh")
+    : key === "autoInstallUpdates" ? glyph("download")
+    : key === "preventDnsLeaks" || key === "killSwitch" ? glyph("shield")
+    : key === "useDoh" ? glyph("globe") : key === "sharePresence" ? glyph("user")
+    : key === "sleepAtHome" ? glyph("home") : key === "connectionTelemetry" ? glyph("stats")
+    : key === "autoConnectOnLaunch" ? icon("pulse") : key === "closeToTray" ? glyph("laptop") : glyph("settings");
+  const tone = key === "killSwitch" ? "aqua" : key === "useDoh" ? "purple"
+    : key === "autoInstallUpdates" || key === "autoConnectOnLaunch" || key === "autoReconnect" ? "blue" : "";
+  return `<button class="setting-row pn-toggle" role="switch" aria-checked="${enabled}" data-setting="${key}" aria-label="${escapeAttribute(name)}" aria-describedby="hint-${key}">
+    <span class="pn-icon ${tone}">${mark}</span>
+    <span><span class="setting-name">${escapeHtml(name)}</span><span class="setting-help" id="hint-${key}">${escapeHtml(help)}</span></span>
+    <span class="switch ${enabled ? "on" : ""}" aria-hidden="true"></span>
+  </button>`;
 }
 
 function selectSetting(name: string, help: string, id: string, current: string, options: ReadonlyArray<readonly [string, string]>, disabled = false): string {
-  return `<label class="setting-row" for="${id}"><span><span class="setting-name">${name}</span><span class="setting-help">${help}</span></span><select class="select" id="${id}">${options.map(([value,label]) => `<option value="${value}" ${value === current ? "selected" : ""}>${label}</option>`).join("")}</select></label>`;
+  const mark = id === "language" ? glyph("languages") : id === "split-tunnel-mode" ? glyph("devices") : glyph("split");
+  return `<label class="setting-row pn-choice" for="${id}"><span class="pn-icon">${mark}</span>
+    <span><span class="setting-name">${escapeHtml(name)}</span><span class="setting-help">${escapeHtml(help)}</span></span>
+    <select class="select" id="${id}" ${disabled ? "disabled" : ""}>${options.map(([value, label]) =>
+      `<option value="${value}" ${value === current ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label>`;
 }
 
 function statCard(iconName: IconName, value: string, name: string, duration = false, liveAttribute = ""): string {
   return `<div class="stat-card card"><div class="stat-icon">${icon(iconName)}</div><div class="stat-number" ${duration ? "data-session-duration" : liveAttribute}>${escapeHtml(value)}</div><div class="stat-name">${name}</div></div>`;
 }
 
-function navButton(tab: AppTab, label: string, iconName: IconName): string {
-  const shortcut = tabKeyShortcut(tab);
-  return `<button class="nav-button ${activeTab === tab ? "active" : ""}" data-tab="${tab}" aria-current="${activeTab === tab ? "page" : "false"}"${shortcut ? ` aria-keyshortcuts="${shortcut}"` : ""}>${icon(iconName)}<span>${label}</span></button>`;
+function bindQuickActions(): void {
+  listen(document.getElementById("rail-help"), "click", () => help.open());
+  listen(document.getElementById("power-action"), "click", () => document.getElementById("power-button")?.click());
+  listen(document.getElementById("toggle-theme"), "click", () => {
+    const theme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    void run(() => window.levik.updateSettings({ theme }));
+  });
+  const show = (next: QuickDialog | null) => { quickPanel = next; render(); };
+  listen(document.getElementById("pause-open"), "click", () => show("pause"));
+  listen(document.getElementById("mode-open"), "click", () => show("mode"));
+  listen(document.getElementById("quick-close"), "click", () => show(null));
+  listen(document.getElementById("quick-overlay"), "click", (event) => {
+    if (event.target === event.currentTarget) show(null);
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-minutes]").forEach((button) => listen(button, "click", () => {
+    pauseMinutes = button.dataset.minutes === "60" ? 60 : 15;
+    render();
+  }));
+  listen(document.getElementById("pause-confirm"), "click", () => {
+    show(null);
+    if (state?.status === "connected" && !state.busy) void run(() => window.levik.pauseVpn(pauseMinutes));
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((button) => listen(button, "click", () => {
+    const routingMode = button.dataset.mode;
+    if (routingMode !== "global" && routingMode !== "bypassRu" && routingMode !== "blockedOnly") return;
+    show(null);
+    if (routingMode !== state?.settings.routingMode) void run(() => window.levik.updateSettings({ routingMode }));
+  }));
+  listen(document.getElementById("quick-routes"), "click", () => {
+    quickPanel = null;
+    panelSection = "routes";
+    activeTab = "settings";
+    render(false);
+  });
 }
 
 function bindCommonEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-tab]").forEach((button) => listen(button, "click", () => {
     const tab = button.dataset.tab;
-    if (tab === "home" || tab === "servers" || tab === "stats" || tab === "profile") {
+    if (tab === "home" || tab === "servers" || tab === "stats" || tab === "profile" || tab === "devices" || tab === "settings" || tab === "drop") {
+      quickPanel = null;
       activeTab = tab;
       render(false);
     }
@@ -1146,27 +1411,10 @@ function bindPageEvents(): void {
   });
   listen(document.getElementById("refresh-button"), "click", () => run(() => window.levik.refreshAccount()));
   listen(document.getElementById("ping-button"), "click", () => run(() => window.levik.pingServers()));
-  listen(document.getElementById("favorites-filter-button"), "click", () => {
-    favoritesOnly = !favoritesOnly;
-    render();
-  });
-  listen(document.getElementById("server-search-input"), "input", (event) => {
-    serverSearchQuery = (event.target as HTMLInputElement).value;
-    applyServerFilter();
-  });
+  serverCatalog.bind(desktopLocale, eventBindings.signal, render);
   listen(document.getElementById("auto-server-button"), "click", () => run(() => window.levik.selectAutomatic()));
   document.querySelectorAll<HTMLElement>("[data-server-id]").forEach((button) => listen(button, "click", () => run(() => window.levik.selectServer(button.dataset.serverId ?? ""))));
   document.querySelectorAll<HTMLElement>("[data-country-code]").forEach((button) => listen(button, "click", () => run(() => window.levik.selectCountry(button.dataset.countryCode ?? ""))));
-  document.querySelectorAll<HTMLButtonElement>("[data-country-toggle]").forEach((button) => listen(button, "click", () => {
-    const code = button.dataset.countryToggle ?? "";
-    const expanded = !expandedCountries.has(code);
-    if (expanded) expandedCountries.add(code);
-    else expandedCountries.delete(code);
-    button.setAttribute("aria-expanded", String(expanded));
-    button.closest(".country-card")?.classList.toggle("expanded", expanded);
-    const list = document.getElementById(button.getAttribute("aria-controls") ?? "");
-    if (list) list.hidden = !expanded;
-  }));
   document.querySelectorAll<HTMLElement>("[data-favorite-server-id]").forEach((button) => listen(button, "click", () => {
     const currentState = state;
     const serverId = button.dataset.favoriteServerId;
@@ -1214,10 +1462,6 @@ function bindPageEvents(): void {
   listen(document.getElementById("routing-mode"), "change", (event) => {
     const routingMode = (event.target as HTMLSelectElement).value as AppSettings["routingMode"];
     void run(() => window.levik.updateSettings({ routingMode }));
-  });
-  listen(document.getElementById("theme"), "change", (event) => {
-    const theme = (event.target as HTMLSelectElement).value as AppSettings["theme"];
-    void run(() => window.levik.updateSettings({ theme }));
   });
   listen(document.getElementById("split-tunnel-mode"), "change", (event) => {
     const splitTunnelMode = (event.target as HTMLSelectElement).value as AppSettings["splitTunnelMode"];
@@ -1401,16 +1645,7 @@ function applyProcessFilter(): void {
 }
 
 function applyServerFilter(): void {
-  const query = serverSearchQuery.trim().toLocaleLowerCase(desktopLocale);
-  let visible = 0;
-  document.querySelectorAll<HTMLElement>("[data-server-filter]").forEach((element) => {
-    const matchesSearch = !query || (element.dataset.serverFilter ?? "").includes(query);
-    const matchesFavorite = !favoritesOnly || element.dataset.serverFavorite === "true";
-    element.hidden = !(matchesSearch && matchesFavorite);
-    if (!element.hidden) visible += 1;
-  });
-  const empty = document.querySelector<HTMLElement>(".server-empty");
-  if (empty) empty.hidden = visible > 0;
+  serverCatalog.apply(desktopLocale);
 }
 
 function snapshotRenderKey(snapshot: AppSnapshot): string {
@@ -1426,10 +1661,11 @@ function updateLiveData(): void {
   document.querySelectorAll<HTMLElement>("[data-session-duration]").forEach((element) => {
     element.textContent = formatDuration(sessionSeconds());
   });
+  const hideTotals = activeTab === "home" && state.status !== "connected";
   const download = document.querySelector<HTMLElement>("[data-download-bytes]");
-  if (download) download.textContent = formatBytes(state.downloadBytes);
+  if (download) download.textContent = hideTotals ? "—" : formatBytes(state.downloadBytes);
   const upload = document.querySelector<HTMLElement>("[data-upload-bytes]");
-  if (upload) upload.textContent = formatBytes(state.uploadBytes);
+  if (upload) upload.textContent = hideTotals ? "—" : formatBytes(state.uploadBytes);
   for (const transfer of state.drop.transfers) {
     const bar = document.querySelector<HTMLElement>(`[data-drop-progress="${CSS.escape(transfer.id)}"]`);
     if (bar) bar.style.width = `${dropPercent(transfer)}%`;
@@ -1473,10 +1709,6 @@ function sessionSeconds(): number {
 
 function statusTitle(status: AppSnapshot["status"]): string {
   return copy.status[status];
-}
-
-function routingTitle(mode: AppSettings["routingMode"]): string {
-  return copy.routing[mode];
 }
 
 function serverProtocol(server: TunnelServer): string {
@@ -1531,15 +1763,16 @@ function formatDuration(seconds: number): string {
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds % 3600 / 60);
   const rest = seconds % 60;
-  return hours > 0 ? `${hours}:${String(minutes).padStart(2,"0")}:${String(rest).padStart(2,"0")}` : `${minutes}:${String(rest).padStart(2,"0")}`;
+  return [hours, minutes, rest].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
 function formatBytes(bytes: number): string {
   const [b, kb, mb, gb] = copy.stats.byteUnits;
+  const decimal = (n: number) => desktopLocale === "ru" ? n.toFixed(1).replace(".", ",") : n.toFixed(1);
   if (bytes < 1024) return `${bytes} ${b}`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} ${kb}`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} ${mb}`;
-  return `${(bytes / 1024 ** 3).toFixed(1)} ${gb}`;
+  if (bytes < 1024 ** 2) return `${decimal(bytes / 1024)} ${kb}`;
+  if (bytes < 1024 ** 3) return `${decimal(bytes / 1024 ** 2)} ${mb}`;
+  return `${decimal(bytes / 1024 ** 3)} ${gb}`;
 }
 
 function requiredElement(id: string): HTMLElement {

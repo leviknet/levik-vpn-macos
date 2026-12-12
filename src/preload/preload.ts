@@ -18,6 +18,7 @@ const api: LevikDesktopApi = {
   selectAutomatic: () => ipcRenderer.invoke(IPC.selectAutomatic),
   connect: () => ipcRenderer.invoke(IPC.connect),
   disconnect: () => ipcRenderer.invoke(IPC.disconnect),
+  pauseVpn: (minutes) => ipcRenderer.invoke(IPC.pauseVpn, minutes),
   connectGuest: (invite) => ipcRenderer.invoke(IPC.connectGuest, invite),
   disconnectGuest: () => ipcRenderer.invoke(IPC.disconnectGuest),
   importGuestInvite: () => ipcRenderer.invoke(IPC.importGuestInvite),

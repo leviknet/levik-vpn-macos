@@ -13,6 +13,7 @@ export const DESKTOP_IPC = {
   selectAutomatic: "levik:select-automatic",
   connect: "levik:connect",
   disconnect: "levik:disconnect",
+  pauseVpn: "levik:pause-vpn",
   updateSettings: "levik:update-settings",
   openExternal: "levik:open-external",
   listProcesses: "levik:list-processes",

@@ -27,21 +27,6 @@
   font-family: Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
 }
 
-:root[data-theme="amoled"] {
-  color-scheme: dark;
-  --bg: #000;
-  --bg-soft: #05080d;
-  --surface: rgba(8, 12, 18, 0.96);
-  --surface-strong: #0b111b;
-  --border: rgba(151, 177, 214, 0.13);
-  --shell-start: #000;
-  --shell-middle: #03070d;
-  --shell-end: #000;
-  --sidebar-bg: rgba(0, 0, 0, 0.9);
-  --select-bg: #0c131f;
-  --log-bg: #000;
-}
-
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #edf3fb;

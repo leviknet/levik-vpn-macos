@@ -1,0 +1,182 @@
+/* The app owns the label and the action, the dial occupies one fixed-height slot. */
+.hero[data-dial-state] {
+  --dial-energy: 1;
+  --dial-face: 1;
+  --dial-press: 0;
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  width: 100%;
+  height: 312px;
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  user-select: none;
+}
+.hero[data-dial-state="waiting"] { --dial-energy: .54; --dial-face: .54; }
+.hero[data-dial-state="off"] { --dial-energy: 0; --dial-face: 0; }
+.hero[data-dial-state="paused"] { --dial-energy: .03; --dial-face: .03; }
+.hero[data-dial-state="error"] { --dial-energy: .10; --dial-face: .10; }
+.hero[data-dial-state] .silk, .hero[data-dial-state] .bloom {
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  width: 100%;
+  mix-blend-mode: screen;
+}
+.hero[data-dial-state] .silk {
+  inset: 0;
+  height: 100%;
+  opacity: .64;
+  mask-image: linear-gradient(to right, #000 85%, transparent);
+}
+.hero[data-dial-state] .bloom {
+  height: 420px;
+  top: calc(50% - 210px);
+  opacity: calc(.12 + .38 * var(--dial-energy));
+  background: radial-gradient(ellipse closest-side, #105eff72, #125fee3b 48%, transparent 84%);
+}
+.hero[data-dial-state] .dial {
+  display: grid;
+  place-items: center;
+  width: 238px;
+  height: 238px;
+  position: relative;
+  transform: scale(1.09);
+}
+.hero[data-dial-state] .ticks, .hero[data-dial-state] .orbit {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.hero[data-dial-state] .ticks {
+  inset: 0;
+  opacity: .56;
+  background: repeating-conic-gradient(#aad7ffb0 0 .4deg, transparent .6deg 3deg);
+  mask-image: radial-gradient(closest-side, transparent 95%, #000 95.6% 99.3%, transparent);
+}
+.hero[data-dial-state] .orbit {
+  inset: 12px;
+  border: 1px solid #90caff45;
+  box-shadow: 0 0 25px #1579ff2b, inset 0 0 17px #2787ff42;
+}
+.hero[data-dial-state="waiting"] .orbit {
+  border: 3px solid transparent;
+  border-top-color: #bdedff;
+  border-left-color: #3a9dff;
+  animation: levik-dial-spin 1.5s linear infinite;
+}
+.hero[data-dial-state].dial-still .orbit { animation-play-state: paused; }
+@keyframes levik-dial-spin { to { transform: rotate(360deg); } }
+
+.hero #power-button {
+  --dial-saturation: 1;
+  position: relative;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 186px;
+  height: 186px;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  padding: 2px;
+  background: conic-gradient(from 25deg, #378aff, #9be4ff 8%, #3184ef 19%, #064eaf 27%,
+    #67cdff 36%, #fff 42%, #2ba4ff 50%, #064399 61%, #42baff 71%, #e0ffff 82%, #52b9ff 88%, #378aff);
+  box-shadow: 0 12px 30px #0007, 0 0 30px rgba(31, 141, 255, calc(.24 + .76 * var(--dial-face))),
+    0 0 7px rgba(43, 175, 255, var(--dial-face));
+  transform: scale(calc(1 - .062 * var(--dial-press)));
+  filter: saturate(var(--dial-saturation)) brightness(calc(1 + .14 * var(--dial-press)));
+  transition: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-app-region: no-drag;
+}
+.hero #power-button:focus-visible {
+  outline: 3px solid #bceaff;
+  outline-offset: 6px;
+}
+.hero #power-button:is(:disabled, [aria-disabled="true"]) {
+  opacity: .78;
+  cursor: progress;
+}
+.hero #power-button .dial-ring {
+  display: grid;
+  box-sizing: border-box;
+  border-radius: 50%;
+  width: 182px;
+  height: 182px;
+  padding: 8px;
+  background: linear-gradient(150deg, #3293fe, #052d78 37%, #00173c 65%, #0c84ff);
+  box-shadow: inset 0 0 6px #7fdaff, inset 0 0 0 1px #aee4ff33;
+}
+.hero #power-button .dial-glass {
+  position: relative;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  border-radius: 50%;
+  color: color-mix(in srgb, #fff calc(var(--dial-face) * 100%), #81beff);
+  background: radial-gradient(ellipse 82% 58% at 42% -6%, #68d1ff 0, #399bffbd 24%, transparent 82%),
+    radial-gradient(ellipse 70% 70% at 61% 113%, #26baff, #0a71fb 52%, transparent 90%),
+    linear-gradient(141deg, #1064de, #073585 72%);
+  box-shadow: 0 1px 3px #0006, 0 0 0 1px #bdefff69, inset 0 2px 3px #dcfaff86,
+    inset 0 -3px 8px #2da4ffac, inset 0 0 22px #238aff;
+}
+.hero #power-button .dial-glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 50%;
+  opacity: calc(1 - var(--dial-face));
+  background: radial-gradient(ellipse 72% 45% at 50% 0%, #355070, transparent), linear-gradient(135deg, #20324b, #0c1422);
+  box-shadow: 0 0 0 1px #b3ceff4d, inset 0 2px 3px #adceff44, inset 0 -5px 12px #1468d438;
+}
+.hero #power-button svg {
+  display: block;
+  width: 65px;
+  height: 65px;
+  overflow: visible;
+  filter: drop-shadow(0 1px 9px #a3f6ffba);
+}
+.hero:is([data-dial-state="off"], [data-dial-state="paused"], [data-dial-state="error"]) #power-button {
+  background: linear-gradient(160deg, #9ac9ff, #213555 37%, #4678ae 75%, #9fbfed);
+}
+.hero:is([data-dial-state="off"], [data-dial-state="paused"], [data-dial-state="error"]) #power-button .dial-ring {
+  background: linear-gradient(#2c4c77, #09172e);
+  box-shadow: inset 0 0 4px #a4d5ff61;
+}
+.hero[data-dial-state="waiting"] #power-button { --dial-saturation: .6; }
+.hero[data-dial-state="paused"] #power-button .dial-glass { color: #ffbf65; }
+.hero[data-dial-state="paused"] #power-button svg { width: 51px; }
+
+:root[data-theme="light"] .hero[data-dial-state] .silk { mix-blend-mode: multiply; opacity: .7; }
+:root[data-theme="light"] .hero[data-dial-state] .bloom { mix-blend-mode: multiply; }
+:root[data-theme="light"] .hero[data-dial-state] .ticks {
+  background: repeating-conic-gradient(#146ada 0 .45deg, transparent .6deg 3deg);
+}
+:root[data-theme="light"] .hero #power-button { box-shadow: 0 12px 25px #0f60ec48, 0 0 22px #4791ff; }
+:root[data-theme="light"] .hero #power-button:focus-visible { outline-color: #164cbe; }
+@media (height < 740px) {
+  .hero[data-dial-state] { height: 258px; }
+  .hero[data-dial-state] .dial { transform: scale(.928); }
+}
+@media (width < 800px) {
+  .hero[data-dial-state] { height: 277px; }
+  .hero[data-dial-state] .dial { transform: scale(1); }
+  .hero[data-dial-state] .silk { mask-image: none; }
+}
+@media (width < 800px) and (height < 790px) {
+  .hero[data-dial-state] { height: clamp(184px, calc(100dvh - 419px), 262px); }
+  .hero[data-dial-state] .dial { transform: scale(.93); }
+}
+@media (width < 800px) and (height < 649px) {
+  .hero[data-dial-state] .dial { transform: scale(.77); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero[data-dial-state="waiting"] .orbit { animation: none; }
+  .hero #power-button:not(:disabled, [aria-disabled="true"]):active { filter: brightness(1.14); }
+}
