@@ -427,4 +427,26 @@ describe("remote TLS fragmentation in the compiled tunnel", () => {
     });
     expect(result.status, result.error?.message ?? result.stderr + result.stdout).toBe(0);
   });
+
+  it("preserves LTE XHTTP transfer settings without importing unrelated connection settings", () => {
+    const extra = { seqKey: "step", xPaddingObfsMode: true, sessionIDPlacement: "header",
+      uplinkHTTPMethod: "GET", xmux: { maxConcurrency: "2-4", maxConnections: 0 } };
+    const query = new URLSearchParams({ type: "xhttp", mode: "packet-up", security: "tls",
+      extra: JSON.stringify({ ...extra, downloadSettings: { address: "example.net" }, sockopt: { mark: 1 } }) });
+    const content = `vless://11111111-1111-4111-8111-111111111111@example.com:443?${query}`;
+    const raw = Buffer.from(JSON.stringify({ version: 1, profileId: "lte", subscriptionId: "test", source: { content } }));
+    const server = prepareTunnelProfile(raw, "test").servers[0]!;
+    expect(server.outbound.streamSettings).toMatchObject({ xhttpSettings: { mode: "packet-up", extra } });
+    expect(JSON.stringify(server.outbound)).not.toContain("downloadSettings");
+    expect(JSON.stringify(server.outbound)).not.toContain("sockopt");
+  });
+
+  it("rejects malformed or oversized XHTTP options", () => {
+    for (const extra of ["{", "[]", '{"xmux":{"maxConnections":-1}}', "x".repeat(16_385)]) {
+      const content = `vless://11111111-1111-4111-8111-111111111111@example.com:443?type=xhttp&extra=${encodeURIComponent(extra)}`;
+      const raw = Buffer.from(JSON.stringify({ version: 1, profileId: "lte", subscriptionId: "test", source: { content } }));
+      expect(() => prepareTunnelProfile(raw, "test")).toThrow("XHTTP");
+    }
+  });
+
 });

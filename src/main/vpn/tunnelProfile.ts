@@ -278,6 +278,46 @@ function parseTrojan(value: string, index: number): TunnelServer {
   return createServer(outbound, url.hash, url.hostname, index);
 }
 
+// Only transport parameters belong here. In particular, never accept a nested dialer or downloadSettings.
+const XHTTP_FIELDS = new Set([
+  "seqKey", "sessionKey", "sessionIDKey", "uplinkDataKey", "xPaddingKey", "xPaddingBytes",
+  "xPaddingHeader", "xPaddingMethod", "xPaddingPlacement", "seqPlacement", "sessionPlacement",
+  "sessionIDPlacement", "uplinkDataPlacement", "uplinkHTTPMethod", "uplinkChunkSize",
+  "scMaxEachPostBytes", "scMinPostsIntervalMs",
+]);
+const XMUX_FIELDS = new Set([
+  "cMaxReuseTimes", "maxConcurrency", "maxConnections", "hKeepAlivePeriod", "hMaxRequestTimes", "hMaxReusableSecs",
+]);
+
+function xhttpExtra(raw: string): Record<string, unknown> {
+  const invalid = () => new Error("Некорректные параметры XHTTP");
+  if (raw.length > 16_384) throw invalid();
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw invalid(); }
+  if (!isRecord(parsed)) throw invalid();
+  const extra: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key === "xmux") {
+      if (!isRecord(value)) throw invalid();
+      const mux: Record<string, string | number> = {};
+      for (const [option, limit] of Object.entries(value)) {
+        if (!XMUX_FIELDS.has(option)) continue;
+        if (typeof limit === "string" && /^\d{1,9}(-\d{1,9})?$/.test(limit)) mux[option] = limit;
+        else if (typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 0 && limit <= 1_000_000_000) mux[option] = limit;
+        else throw invalid();
+      }
+      extra.xmux = mux;
+    } else if (key === "xPaddingObfsMode") {
+      if (typeof value !== "boolean") throw invalid();
+      extra[key] = value;
+    } else if (XHTTP_FIELDS.has(key)) {
+      if (typeof value !== "string" || value.length > 512 || /[\r\n\0]/.test(value)) throw invalid();
+      extra[key] = value;
+    }
+  }
+  return extra;
+}
+
 function buildStreamSettings(url: URL, network: string, security: string): Record<string, unknown> {
   const settings: Record<string, unknown> = { network, security };
   const serverName = url.searchParams.get("sni") || url.hostname;
@@ -295,7 +335,13 @@ function buildStreamSettings(url: URL, network: string, security: string): Recor
   if (network === "ws") settings.wsSettings = { path: url.searchParams.get("path") || "/", headers: hostHeader(url) };
   if (network === "grpc") settings.grpcSettings = { serviceName: url.searchParams.get("serviceName") || "" };
   if (network === "xhttp" || network === "splithttp") {
-    settings.xhttpSettings = { path: url.searchParams.get("path") || "/", host: url.searchParams.get("host") || serverName };
+    const mode = url.searchParams.get("mode");
+    const extra = url.searchParams.get("extra");
+    if (mode && !["auto", "packet-up", "stream-up", "stream-one"].includes(mode)) throw new Error("Некорректный режим XHTTP");
+    settings.xhttpSettings = {
+      path: url.searchParams.get("path") || "/", host: url.searchParams.get("host") || serverName,
+      ...(mode ? { mode } : {}), ...(extra ? { extra: xhttpExtra(extra) } : {}),
+    };
   }
   return settings;
 }
