@@ -1,8 +1,10 @@
-import { cp, mkdir, rm } from "node:fs/promises";
+import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { build } from "esbuild";
+import { currentReleaseNotes } from "../src/desktop-core/releaseNotes.mjs";
 import { verifyDesktopCore } from "../src/desktop-core/verify.mjs";
 
 await verifyDesktopCore();
+const releaseNotes = await currentReleaseNotes();
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist/main", { recursive: true });
 await mkdir("dist/renderer", { recursive: true });
@@ -41,6 +43,7 @@ await Promise.all([
 ]);
 
 await Promise.all([
+  writeFile("dist/release-notes.md", releaseNotes),
   cp("src/renderer/index.html", "dist/renderer/index.html"),
   cp("src/renderer/styles.css", "dist/renderer/styles.css"),
   cp("src/renderer/art", "dist/renderer/art", { recursive: true }),

@@ -731,6 +731,5 @@ button[aria-disabled="true"] { opacity: .6; cursor: progress; }
 @keyframes skeleton-pulse { from { opacity: .6; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .skeleton-bar { animation: none; } }
 .required-update-backdrop { background: var(--background, #07101f); }
-.required-update-notes { margin: 0; padding: 0 18px; white-space: pre-line; overflow-wrap: anywhere; overflow: auto; }
 .required-update-status { display: grid; gap: 8px; padding: 8px 18px; color: var(--muted); }
 .required-update-status progress { width: 100%; }

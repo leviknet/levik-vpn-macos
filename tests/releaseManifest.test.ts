@@ -8,7 +8,8 @@ it('publishes only matching versions and requires complete architecture pairs', 
   try {
     for (const name of ['LevikVPN-macOS-1.0.0-arm64.dmg', 'LevikVPN-macOS-1.0.0-arm64.zip', 'LevikVPN-macOS-0.9.0-arm64.zip']) writeFileSync(join(directory, name), name);
     execFileSync(process.execPath, ['scripts/release-manifest.mjs', directory, '1.0.0']);
-    const manifest: { version: string; files: { url: string }[] } = JSON.parse(readFileSync(join(directory, 'latest-mac.yml'), 'utf8'));
+    const manifest: { version: string; releaseNotes: string; files: { url: string }[] } = JSON.parse(readFileSync(join(directory, 'latest-mac.yml'), 'utf8'));
+    expect(manifest.releaseNotes).toBe(readFileSync('CHANGELOG.md', 'utf8').replaceAll('\r\n', '\n').split(/^## .+$/m)[1]?.trim());
     expect(manifest.version).toBe('1.0.0');
     expect(manifest.files.map((file) => file.url)).toEqual(['LevikVPN-macOS-1.0.0-arm64.zip']);
     expect(readFileSync(join(directory, 'SHA256SUMS.txt'), 'utf8')).not.toContain('0.9.0');

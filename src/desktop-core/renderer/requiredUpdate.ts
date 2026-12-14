@@ -1,3 +1,4 @@
+import { releaseNotesMarkup } from "./releaseNotes";
 import type { desktopMessages } from "./locale";
 
 interface RequiredUpdate {
@@ -19,7 +20,7 @@ export function requiredUpdateDialog(
   return `<div class="dialog-backdrop required-update-backdrop">
     <section class="process-dialog card required-update" role="alertdialog" aria-modal="true" aria-labelledby="required-update-title" aria-describedby="required-update-help">
       <header class="dialog-header"><div><h2 id="required-update-title">${escapeHtml(title)}</h2><p id="required-update-help">${copy.update.requiredHelp}</p></div></header>
-      ${update.releaseNotes ? `<p class="required-update-notes">${escapeHtml(update.releaseNotes)}</p>` : ""}
+      ${releaseNotesMarkup("required", update.version, update.releaseNotes, copy, escapeHtml)}
       <div class="required-update-status" role="status">${escapeHtml(update.message ?? "")}${progress}</div>
       <footer class="dialog-actions"><span class="dialog-spacer"></span><button class="button primary" id="required-update-button" ${busy ? "disabled" : ""}>${label}</button></footer>
     </section>

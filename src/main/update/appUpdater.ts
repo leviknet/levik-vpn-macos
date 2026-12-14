@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { app } from "electron";
-import { autoUpdater } from "electron-updater";
-import type { UpdateInfo } from "electron-updater";
+import { autoUpdater, type UpdateInfo } from "electron-updater";
+import { releaseNotesText } from "../../desktop-core/shared/releaseNotes";
 import type { DesktopUpdateChannel } from "../../desktop-core/shared/contracts";
 import { resolveDesktopLocale, type DesktopLocale } from "../../desktop-core/shared/locale";
 import { nativeMessages } from "../../desktop-core/shared/nativeLocale";
@@ -167,7 +167,8 @@ export class AppUpdater extends EventEmitter<AppUpdaterEvents> {
     this.downloadedUpdate = null;
     const { version } = info;
     this.patch({ status: "available", version, progress: 0, message: this.copy.available(version),
-      required: release?.required ?? false, releaseTitle: release?.title ?? null, releaseNotes: release?.notes ?? null });
+      required: release?.required ?? false, releaseTitle: release?.title ?? null,
+      releaseNotes: release?.notes ?? releaseNotesText(info.releaseNotes, version) });
     this.emit("available", version);
   }
 

@@ -67,6 +67,16 @@ describe("macOS OTA updater", () => {
     vi.clearAllMocks();
   });
 
+  it("reads only the target version's notes and clears them for a release with no description", () => {
+    const updater = new AppUpdater();
+    updaterMock.emit("update-available", { version: "1.2.8", releaseNotes: [
+      { version: "1.2.7", note: "Old release" }, { version: "1.2.8", note: "  Fixed routing  " },
+    ] });
+    expect(updater.snapshot().releaseNotes).toBe("Fixed routing");
+    updaterMock.emit("update-available", { version: "1.2.9", releaseNotes: "  " });
+    expect(updater.snapshot().releaseNotes).toBeNull();
+  });
+
   it("explains an unpublished release without exposing the raw HTTP response", () => {
     const updater = new AppUpdater();
     updaterMock.emit("error", new Error('Cannot find channel: HttpError: 404 GET https://example.com/latest-mac.yml'));
@@ -135,7 +145,7 @@ describe("macOS OTA updater", () => {
       sequence: 2, apiOrigins: ["https://api.example"], webOrigin: "https://leviknet.org",
       configUrls: [], desktopReleaseControl: true,
     });
-    const updateInfo = { version: "1.2.8", files: [{ url: "update", sha512: "expected" }] };
+    const updateInfo = { version: "1.2.8", releaseNotes: "Feed text", files: [{ url: "update", sha512: "expected" }] };
     vi.stubGlobal("fetch", vi.fn(async (input: URL | string) => {
       const url = new URL(input);
       if (url.pathname === "/api/desktop/v1/update") return Response.json({
@@ -180,7 +190,7 @@ describe("macOS OTA updater", () => {
     expect(updaterMock.autoUpdater.autoInstallOnAppQuit).toBe(false);
     expect(updaterMock.autoUpdater.setFeedURL).not.toHaveBeenCalled();
 
-    const info = { version: "1.2.8", files: [{ url: "LevikVPN-macOS-1.2.8-arm64.zip", sha512: "checksum" }] };
+    const info = { version: "1.2.8", releaseNotes: "Improved search", files: [{ url: "LevikVPN-macOS-1.2.8-arm64.zip", sha512: "checksum" }] };
     updaterMock.emit("update-available", info);
     expect(updater.snapshot()).toEqual(expect.objectContaining({ status: "available", version: "1.2.8" }));
 
@@ -190,7 +200,7 @@ describe("macOS OTA updater", () => {
       return ["/tmp/LevikVPN-macOS-1.2.8-arm64.zip"];
     });
     await updater.download();
-    expect(updater.snapshot()).toEqual(expect.objectContaining({ status: "downloaded", progress: 100 }));
+    expect(updater.snapshot()).toEqual(expect.objectContaining({ status: "downloaded", releaseNotes: "Improved search", progress: 100 }));
     expect(installerMock.verifyDownloadedUpdate).toHaveBeenCalledWith(["/tmp/LevikVPN-macOS-1.2.8-arm64.zip"], info);
 
     const prepare = vi.fn(async () => undefined);

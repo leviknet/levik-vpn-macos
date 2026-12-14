@@ -8,6 +8,7 @@ import { ServerCatalog } from "../desktop-core/renderer/servers";
 import { serverSwitchLabel, hotSwitchMessages, renderHotSwitchNotice } from "../desktop-core/renderer/serverSwitchUi";
 import { preferredDesktopLocale } from "../desktop-core/shared/locale";
 import { loadingSkeleton } from "../desktop-core/renderer/loading";
+import { releaseNotesMarkup } from "../desktop-core/renderer/releaseNotes";
 import { requiredUpdateDialog } from "../desktop-core/renderer/requiredUpdate";
 import { KeyboardNavigation, patchHtml } from "../desktop-core/renderer/accessibility";
 import { desktopMessages } from "../desktop-core/renderer/locale";
@@ -733,12 +734,11 @@ let updateNewsDismissed = false;
 
 function renderUpdateNews(): string {
   const news = state?.updateNews;
-  if (!news || updateNewsDismissed) return "";
-  return `<section class="card announcement" aria-labelledby="update-news-title">
+  if (!news?.notes?.trim() || updateNewsDismissed) return "";
+  return `<section class="card announcement release-card" aria-labelledby="update-news-title">
     <div class="announcement-copy">
       <h2 class="card-title" id="update-news-title">${copy.update.news} ${escapeHtml(news.version)}</h2>
-      ${news.title ? `<p class="card-caption"><strong>${escapeHtml(news.title)}</strong></p>` : ""}
-      ${news.notes ? `<p class="card-caption">${escapeHtml(news.notes)}</p>` : ""}
+      ${releaseNotesMarkup("news", news.version, news.notes, copy, escapeHtml)}
     </div>
     <button class="button icon-button" id="dismiss-update-news" aria-label="${copy.update.closeNews}">${icon("close")}</button>
   </section>`;
@@ -751,8 +751,11 @@ function renderUpdateNotice(): string {
   const label = update.status === "downloaded" ? copy.update.install
     : update.status === "downloading" ? `${copy.update.downloading} ${update.progress ?? 0}%`
     : update.status === "installing" ? copy.update.installing : copy.update.download;
-  return `<section class="card announcement">
-    <div class="announcement-copy"><h2 class="card-title">${escapeHtml(update.required ? `${copy.update.required} ${update.version}` : update.releaseTitle ?? `${copy.update.available} ${update.version}`)}</h2>${update.releaseNotes ? `<p class="card-caption">${escapeHtml(update.releaseNotes)}</p>` : ""}</div>
+  return `<section class="card announcement release-card" aria-labelledby="update-notice-title">
+    <div class="announcement-copy">
+      <h2 class="card-title" id="update-notice-title">${escapeHtml(update.releaseTitle ?? `${copy.update.available} ${update.version}`)}</h2>
+      ${releaseNotesMarkup("notice", update.version, update.releaseNotes, copy, escapeHtml)}
+    </div>
     <button class="button primary compact" id="update-button" ${busy ? "disabled" : ""}>${label}</button>
   </section>`;
 }
@@ -1198,7 +1201,9 @@ function updateSetting(): string {
   const canDownload = update.status === "available";
   const disabled = ["checking", "downloading", "installing"].includes(update.status);
   const label = canInstall ? settings.install : canDownload ? settings.download : update.status === "downloading" ? `${update.progress ?? 0}%` : update.status === "installing" ? settings.installing : settings.check;
-  return `<div class="setting-row"><div><div class="setting-name">${settings.updates}</div><div class="setting-help">${escapeHtml(update.message ?? `${settings.currentVersion} ${state.appVersion}`)}</div></div><button class="button compact" id="update-button" ${disabled ? "disabled" : ""}>${icon(canInstall ? "install" : "update")} ${label}</button></div>`;
+  const notes = canDownload || canInstall || update.status === "downloading" || update.status === "installing"
+    ? releaseNotesMarkup("settings", update.version, update.releaseNotes, copy, escapeHtml) : "";
+  return `<div class="setting-row"><div><div class="setting-name">${settings.updates}</div><div class="setting-help">${escapeHtml(update.message ?? `${settings.currentVersion} ${state.appVersion}`)}</div>${notes}</div><button class="button compact" id="update-button" ${disabled ? "disabled" : ""}>${icon(canInstall ? "install" : "update")} ${label}</button></div>`;
 }
 
 function renderProcessDialog(): string {

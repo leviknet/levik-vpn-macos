@@ -1,3 +1,4 @@
+import * as updateNews from "../src/desktop-core/main/updateNews";
 import * as supportNotes from "../src/main/diagnostics/supportNote";
 import { createReplyKey, openReply } from "../src/main/platform/remoteCommands";
 import { describe, expect, it, vi } from "vitest";
@@ -80,6 +81,34 @@ describe("desktop update preferences", () => {
     expect(controller.hasUpdateReadyOnQuit()).toBe(true);
     snapshot.mockReturnValue({ status: "downloading" });
     expect(controller.hasUpdateReadyOnQuit()).toBe(false);
+  });
+
+  it("uses the installed changelog for a legacy update and never shows a blank card", async () => {
+    const bundled = vi.spyOn(updateNews, "bundledReleaseNotes");
+    try {
+      for (const notes of ["Bundled changes", null]) {
+        const controller = new AppController();
+        const version = controller.snapshot().appVersion;
+        const remove = vi.fn(async () => {});
+        Reflect.set(controller, "loadString", async () => JSON.stringify({ version, title: null, notes: " " }));
+        Reflect.set(controller, "secureStore", { remove });
+        bundled.mockResolvedValueOnce(notes);
+        await Reflect.get(controller, "loadUpdateNews").call(controller);
+        expect(controller.snapshot().updateNews).toEqual(notes ? { version, title: null, notes } : undefined);
+        expect(remove).toHaveBeenCalledExactlyOnceWith("update_news");
+      }
+    } finally {
+      bundled.mockRestore();
+    }
+  });
+
+  it("keeps the system notification to a single summary", () => {
+    const controller = new AppController();
+    const notify = vi.fn();
+    controller.on("notify", notify);
+    Reflect.get(controller, "state").update.releaseNotes = "- Исправили поиск сервера. Подробности ниже.\n- Другие изменения.";
+    Reflect.get(controller, "announceUpdate").call(controller, "9.9.9");
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ body: "Исправили поиск сервера." }));
   });
 
   it("shows saved update notes only after the target version is installed", async () => {

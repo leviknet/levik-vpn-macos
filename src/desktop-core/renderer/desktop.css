@@ -210,6 +210,27 @@ button.round-tool:hover { color: var(--blue); background: var(--select); }
 .content-inner:has(> .dashboard) { padding: 0; gap: 0; }
 .content-inner:has(> .dashboard) > :not(.dashboard) { margin: 12px var(--gutter) 0; }
 .content-inner:has(> .dashboard) > :first-child:not(.dashboard) { margin-top: var(--bar); }
+.release-card { flex: none; align-items: flex-start; gap: 12px; padding: 14px 16px; }
+.release-card .announcement-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.release-card .card-title { font-size: 16px; margin: 0; }
+.release-card > .button { flex: none; }
+.release-notes { margin-top: 5px; font-size: 13px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.release-notes summary { list-style: none; border-radius: 5px; }
+.release-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.release-more, .release-less { display: inline-block; margin-top: 4px; color: var(--blue); font-weight: 550; }
+.release-notes[open] :is(.release-preview,.release-more), .release-notes:not([open]) .release-less { display: none; }
+.release-full { max-height: min(28vh, 180px); overflow: auto; margin-top: 6px; white-space: pre-line; scrollbar-width: thin; }
+.release-full:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.release-full ul { margin: 0; padding-inline-start: 18px; }
+.release-full li::marker { color: var(--blue); }
+.release-full li + li { margin-top: 6px; }
+.required-update .release-notes { margin: 0 18px; }
+@media (max-width: 575px) {
+  .release-card { padding: 12px; gap: 8px; }
+  .release-card:has(.primary) { flex-direction: column; align-items: stretch; }
+  .release-card .announcement-actions .primary { flex: 1; }
+  .release-card .primary { height: auto; white-space: normal; padding-block: 8px; }
+}
 .dashboard { display: flex; flex: 1; position: relative; align-items: center; min-width: 0; }
 .focus-pane {
   position: relative;
@@ -441,6 +462,7 @@ button.text-action { color: var(--blue); gap: 4px; font-size: 13px; font-weight:
   .rail-icon svg { width: 22px; height: 22px; }
   .content-inner { padding: 7px var(--gutter) 22px; max-width: 620px; gap: 16px; }
   .content-inner:has(> .dashboard) > :first-child:not(.dashboard) { margin-top: 6px; }
+  .release-card + .dashboard { margin-top: 16px; }
   .dashboard { flex-direction: column; justify-content: center; }
   .focus-pane { padding: 0; flex: none; }
   .condition .connection-title { font-size: 28px; line-height: 37px; }

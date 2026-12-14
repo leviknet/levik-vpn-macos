@@ -1,3 +1,4 @@
+import { currentReleaseNotes } from "../src/desktop-core/releaseNotes.mjs";
 import { createHash } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -20,5 +21,5 @@ for (const name of names) {
 }
 if (!files.length) throw new Error('No update archives produced');
 // JSON is valid YAML; both architectures belong in one MacUpdater manifest.
-await writeFile(join(directory, 'latest-mac.yml'), JSON.stringify({ version, files, path: files[0].url, sha512: files[0].sha512, releaseDate: new Date().toISOString() }, null, 2) + '\n');
+await writeFile(join(directory, 'latest-mac.yml'), JSON.stringify({ version, releaseNotes: await currentReleaseNotes(), files, path: files[0].url, sha512: files[0].sha512, releaseDate: new Date().toISOString() }, null, 2) + '\n');
 await writeFile(join(directory, 'SHA256SUMS.txt'), checksums.join('\n') + '\n');

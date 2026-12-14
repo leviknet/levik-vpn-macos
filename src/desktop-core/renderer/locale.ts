@@ -223,6 +223,7 @@ const russian = {
   update: {
     requiredTitle: "Обновите Levik VPN",
     requiredHelp: "Установите обновление, чтобы продолжить пользоваться приложением.",
+    showNotes: "Все изменения", hideNotes: "Свернуть",
     news: "Что нового в версии", closeNews: "Закрыть новости обновления", install: "Установить и перезапустить",
     downloading: "Загрузка", installing: "Установка…", download: "Скачать", required: "Требуется обновление до", available: "Доступна версия",
   },
@@ -452,6 +453,7 @@ const english: typeof russian = {
   update: {
     requiredTitle: "Update Levik VPN",
     requiredHelp: "Install the update to continue using the app.",
+    showNotes: "All changes", hideNotes: "Show less",
     news: "What's new in version", closeNews: "Dismiss release notes", install: "Install and restart",
     downloading: "Downloading", installing: "Installing…", download: "Download", required: "Update required to version", available: "Version available:",
   },
