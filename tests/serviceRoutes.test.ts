@@ -56,6 +56,26 @@ describe("ordinary service route policy", () => {
     expect((trustConfig.outbounds as Array<Record<string, unknown>>)[0]?.protocol).toBe("vless");
   });
 
+  it("keeps a personal site pin out of automatic and country choices", () => {
+    const prepared = profile();
+    const exitId = "personal:test";
+    prepared.serviceRoutes = { ...policy,
+      exits: [policy.exits[0]!, { ...policy.exits[1]!, exitId, countryCode: "DE" }],
+      rules: [policy.rules[0]!, { ...policy.rules[1]!, route: { kind: "exit", exitId }, fallback: { kind: "block" } }],
+    };
+    const main = compiledServiceRoutes(buildXrayConfig(prepared, prepared.servers[0]!, settings))!;
+    expect(main.automatic?.candidates.map(item => item.exitId)).toEqual(["de"]);
+    expect(main.plans[0]?.fallback).toEqual([]);
+    expect(main.plans[1]?.primary).toEqual(main.plans[0]?.primary);
+    const pin = main.plans[2]!;
+    expect(pin.exits[pin.primary[0]!]).toBe(exitId);
+    expect(pin.fallback).toEqual([]);
+    expect(pin.finalTag).toBe("levik-block");
+    const personal = compiledServiceRoutes(buildXrayConfig(prepared, prepared.servers[1]!, settings))!;
+    expect(personal.automatic?.candidates.map(item => item.exitId)).toEqual([exitId]);
+    expect(personal.plans[0]?.fallback).toEqual([]);
+  });
+
   it("validates policy strictly and rejects ambiguous endpoint ownership", () => {
     expect(parseServiceRoutePolicy(policy)).toEqual(policy);
     expect(parseServiceRoutePolicy(undefined)).toBeUndefined();

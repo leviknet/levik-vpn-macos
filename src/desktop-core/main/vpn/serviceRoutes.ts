@@ -303,10 +303,16 @@ export function withServiceRoutes<TunnelServer extends ServiceServer>(base: Reco
   });
   const byExit = (exitId: string): string[] => ordered.filter((server) => serviceExitForServer(policy, server)?.exitId === exitId)
     .map((server) => candidateTags.get(server.id)!);
-  const byCountry = (country: string): string[] => ordered.filter((server) => serviceExitForServer(policy, server)?.countryCode === country)
+  // Personal endpoints may serve an explicit pin, never a country or an unrelated main route.
+  const isPersonal = (server: TunnelServer) => serviceExitForServer(policy, server)?.exitId.startsWith("personal:");
+  const byCountry = (country: string): string[] => ordered.filter((server) => !isPersonal(server)
+    && serviceExitForServer(policy, server)?.countryCode === country)
     .map((server) => candidateTags.get(server.id)!);
   const primaryMain = byExit(selectedExit.exitId);
-  const otherMain = automatic ? ordered.filter((server) => serviceExitForServer(policy, server)?.exitId !== selectedExit.exitId)
+  const eligibleMain = (server: TunnelServer) => selectedExit.exitId.startsWith("personal:")
+    ? serviceExitForServer(policy, server)?.exitId === selectedExit.exitId : !isPersonal(server);
+  const otherMain = automatic ? ordered.filter((server) => eligibleMain(server)
+    && serviceExitForServer(policy, server)?.exitId !== selectedExit.exitId)
     .map((server) => candidateTags.get(server.id)!) : [];
   const plans: RouteRuntimePlan[] = [{ id: "__main", balancerTag: SERVICE_MAIN_BALANCER, primary: primaryMain,
     fallback: otherMain, finalTag: "levik-block", exits: candidateExits, ...(automatic ? { externallyManaged: true } : {}) }];
@@ -395,8 +401,8 @@ export function withServiceRoutes<TunnelServer extends ServiceServer>(base: Reco
   compiledPolicies.set(config, { auth, resolvers: healthResolvers, policy, status, plans, probes, policyActive,
     ...(automatic ? { automatic: { selectedId: ordered.find((server) => candidateTags.get(server.id) === primaryMain[0])?.id ?? input.selected.id,
       enabled: input.automaticServer,
-      candidates: ordered.map((server, index) => ({ id: server.id, tag: probes[index]!.tag, port: probes[index]!.port,
-        routeKey: serviceServerKey(server) ?? server.id, exitId: serviceExitForServer(policy, server)!.exitId })) } } : {}),
+      candidates: ordered.flatMap((server, index) => eligibleMain(server) ? [{ id: server.id, tag: probes[index]!.tag, port: probes[index]!.port,
+        routeKey: serviceServerKey(server) ?? server.id, exitId: serviceExitForServer(policy, server)!.exitId }] : []) } } : {}),
   });
   return config;
 }
