@@ -1,3 +1,4 @@
+import { personalFields, personalOrder, personalCheckout, personalMethods } from "../desktop-core/shared/personalIp";
 import { checkSite, routeExplanation, serviceResult } from "../desktop-core/main/platform/serviceCheck";
 import { tryAlternative, repairResult } from "../desktop-core/main/platform/connectionRepair";
 import { SiteTrial, type SiteTrialContext } from "../desktop-core/main/platform/siteTrial";
@@ -713,6 +714,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
 
   private accessRequest = 0;
   private refreshOnReturn = false;
+  private refreshIpOnReturn = false;
 
   async refreshAccount(showBusy = true): Promise<void> {
     if (this.guestConnection.active) return;
@@ -1273,6 +1275,30 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     await this.refreshAccount();
   }
 
+  async personalPaymentMethods() {
+    if (!this.state.account?.subscriptions.some(item => item.personalIp)) return [];
+    return personalMethods(await this.withSession(token => this.api.paymentCatalog(token)));
+  }
+
+  private personalPaymentPending = false;
+
+  async personalPayment(input: unknown): Promise<string> {
+    const order = personalOrder(input, this.state.account?.subscriptions ?? []);
+    if (!order || this.personalPaymentPending) throw new Error(this.uiText("Обновите данные подписки", "Refresh the subscription"));
+    this.personalPaymentPending = true;
+    try {
+      const result = await this.withSession(token => this.api.createPersonalOrder(token, order));
+      const link = personalCheckout(result, order);
+      if (!link || !personalOrder(order, this.state.account?.subscriptions ?? [])) {
+        throw new Error(this.uiText("Проверьте заказ в личном кабинете", "Check the order in your account"));
+      }
+      this.refreshIpOnReturn = true;
+      return link;
+    } finally {
+      this.personalPaymentPending = false;
+    }
+  }
+
   async setSubscriptionShield(subscriptionId: string, enabled: boolean): Promise<void> {
     const subscription = this.state.account?.subscriptions.find((item) => item.uuid === subscriptionId);
     if (!subscription?.shield.supported) throw new Error(this.uiText("Levik Shield недоступен для этой подписки", "Levik Shield is unavailable for this subscription."));
@@ -1365,12 +1391,16 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   returnedFromCabinet(): void {
-    if (this.refreshOnReturn && !this.state.busy) this.handleDeepLink("home");
+    if (this.refreshIpOnReturn && !this.state.busy) {
+      this.refreshIpOnReturn = false;
+      this.handleDeepLink("profile");
+    } else if (this.refreshOnReturn && !this.state.busy) this.handleDeepLink("home");
   }
 
   /** levik://open from the website, usually after a payment. */
   handleDeepLink(tab: AppTab): void {
     this.refreshOnReturn = false;
+    this.refreshIpOnReturn = false;
     this.emit("navigate", accessView(this.state) ? "home" : tab);
     const now = Date.now();
     if (!this.accessToken || this.state.busy || now - this.lastLinkRefreshAt < LINK_REFRESH_INTERVAL_MS) return;
@@ -2739,6 +2769,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     this.cancelDiagnosis();
     this.lastDiagnosis = null;
     this.refreshOnReturn = false;
+    this.refreshIpOnReturn = false;
     this.patch({
       settingsSyncedAt: null,
       pendingApprovals: [],
@@ -3738,6 +3769,7 @@ function mapAccount(response: MobileAccountResponse): AccountSummary {
     trialEligible: response.trial?.eligible === true,
     subscriptions: response.subscriptions.map((item) => ({
       uuid: item.uuid,
+      ...personalFields(item.personalIp),
       title: item.title,
       status: item.status,
       expireAt: item.expireAt ?? null,

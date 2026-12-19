@@ -102,6 +102,14 @@ export function registerIpc(controller: AppController, window: BrowserWindow, lo
     if (typeof subscriptionId !== "string" || typeof deviceId !== "string") throw new Error("Некорректное устройство");
     return controller.revokeDevice(subscriptionId, deviceId);
   });
+  ipcMain.handle(IPC.personalPaymentMethods, event => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error("Invalid source");
+    return controller.personalPaymentMethods();
+  });
+  ipcMain.handle(IPC.payPersonalIp, async (event, input: unknown) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error("Invalid source");
+    await shell.openExternal(await controller.personalPayment(input));
+  });
   ipcMain.handle(IPC.setSubscriptionShield, (_event, subscriptionId: unknown, enabled: unknown) => {
     if (typeof subscriptionId !== "string" || typeof enabled !== "boolean") throw new Error("Некорректные настройки Shield");
     return controller.setSubscriptionShield(subscriptionId, enabled);

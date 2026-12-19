@@ -1,3 +1,4 @@
+import type { PersonalOrder } from "../../desktop-core/shared/personalIp";
 import type { RuleWrite } from "../../desktop-core/main/platform/siteTrial";
 import type { DesktopLocale } from "../../desktop-core/shared/locale";
 import { apiErrorMessage } from "../../desktop-core/main/platform/apiLocale";
@@ -114,7 +115,7 @@ export class MobileApiClient {
   }
 
   account(accessToken: string): Promise<MobileAccountResponse> {
-    return this.request("GET", "/api/mobile/v1/account", null, accessToken, { "X-Levik-Access-Details": "1" });
+    return this.request("GET", "/api/mobile/v1/account", null, accessToken, { "X-Levik-Access-Details": "1", "X-Levik-Personal-IP": "1" });
   }
 
   serviceRules(accessToken: string, change?: RuleWrite): Promise<unknown> {
@@ -150,6 +151,14 @@ export class MobileApiClient {
 
   async revokeDevice(accessToken: string, subscriptionId: string, deviceId: string): Promise<void> {
     await this.request("POST", "/api/mobile/v1/devices/revoke", { subscriptionId, deviceId }, accessToken);
+  }
+
+  paymentCatalog(accessToken: string): Promise<unknown> {
+    return this.request("GET", "/api/mobile/v1/catalog", null, accessToken);
+  }
+
+  createPersonalOrder(accessToken: string, order: PersonalOrder): Promise<unknown> {
+    return this.request("POST", "/api/mobile/v1/orders/create", { ...order }, accessToken);
   }
 
   async setSubscriptionShield(accessToken: string, subscriptionId: string, enabled: boolean): Promise<void> {

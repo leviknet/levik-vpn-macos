@@ -62,3 +62,19 @@ describe("Mobile API authentication rejection", () => {
     expect(isAuthenticationRejected(error)).toBe(true);
   });
 });
+
+it("opts in to dedicated IP metadata and posts a signed order only on request", async () => {
+  const calls: RequestInit[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: URL, init: RequestInit) => {
+    calls.push({ ...init, body: init.body?.toString() ?? null });
+    return Response.json({ ok: true });
+  }));
+  const api = client();
+  await api.account("session");
+  expect(calls[0]?.headers).toMatchObject({ "X-Levik-Personal-IP": "1", "X-Levik-Access-Details": "1" });
+  const request = { kind: "personal_ip", country: "GB", subscriptionId: "test", paymentMethodId: "crypto" } as const;
+  await api.createPersonalOrder("session", request);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]?.headers).toMatchObject({ "X-Levik-Signature": expect.any(String) });
+  expect(calls[1]?.body?.toString()).toBe(JSON.stringify(request));
+});

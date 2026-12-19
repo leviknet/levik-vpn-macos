@@ -1,3 +1,4 @@
+import { PersonalIpPanel } from "../desktop-core/renderer/personalIp";
 import { dashboard, desktopNav, effectiveTheme, quickDialog, type QuickDialog, type ServerChoice } from "../desktop-core/renderer/desktopUI";
 import { glyph } from "../desktop-core/renderer/glyph";
 import { syncConnectionDial } from "../desktop-core/renderer/connectionDial";
@@ -28,6 +29,7 @@ import { dropAmountText, dropDeviceStatus, dropFilesText, dropPercent, mountDrop
 import { mountPairingUi } from "./pairingUi";
 
 const SUPPORT_CHAT_URL = "https://t.me/leviksupportbot";
+const personalPanel = new PersonalIpPanel();
 let desktopLocale = preferredDesktopLocale(undefined, window.levik.locale);
 let copy = desktopMessages(desktopLocale, "macos");
 let features = desktopFeatureMessages(desktopLocale);
@@ -801,6 +803,7 @@ function subscriptionCard(subscription: NonNullable<AppSnapshot["account"]>["sub
       <strong>${until || status}</strong>
       <span>${glyph("shield", 18)} ${until ? status : panelText("Срок не указан", "No expiry date listed")}</span>
     </button>
+    ${personalPanel.render(subscription, desktopLocale)}
     <div class="pn-box pn-allowance">
       <h2>${panelText("Подписка", "Subscription")}</h2>
       ${meter(profile.usedTraffic, usage, traffic.usedBytes, subscription.lteStatus === "unknown" ? 0 : traffic.limitBytes)}
@@ -1381,6 +1384,12 @@ function bindCommonEvents(): void {
 }
 
 function bindPageEvents(): void {
+  document.querySelectorAll<HTMLElement>("[data-ip-action]").forEach(button => listen(button, "click", () => {
+    const id = button.closest<HTMLElement>("[data-ip-id]")?.dataset.ipId;
+    const subscription = state?.account?.subscriptions.find(item => item.uuid === id);
+    if (subscription) void run(() => personalPanel.act(button.dataset, subscription, window.levik, render,
+      () => showToast(panelText("Адрес скопирован", "IP address copied"))));
+  }));
   listen(document.getElementById("access-retry"), "click", () => void run(() => window.levik.refreshAccount()));
   listen(document.getElementById("access-action"), "click", () => {
     const view = state && accessView(state);

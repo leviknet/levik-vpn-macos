@@ -20,6 +20,8 @@ export const DESKTOP_IPC = {
   selectExecutable: "levik:select-executable",
   pingServers: "levik:ping-servers",
   revokeDevice: "levik:revoke-device",
+  personalPaymentMethods: "levik:personal-payment-methods",
+  payPersonalIp: "levik:pay-personal-ip",
   setSubscriptionShield: "levik:set-subscription-shield",
   authorizeActivation: "levik:authorize-activation",
   signInWithPairingCode: "levik:sign-in-with-pairing-code",

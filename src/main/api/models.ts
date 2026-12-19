@@ -85,6 +85,7 @@ export interface MobileAccountResponse {
   ok: boolean;
   user: { userKey: string; userLabel: string };
   subscriptions: Array<{
+    personalIp?: unknown;
     uuid: string;
     tariffId?: string;
     title: string;

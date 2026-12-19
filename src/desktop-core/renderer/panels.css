@@ -300,3 +300,45 @@
   .pn-page *, .pn-login * { transition: none; }
   .pn-page button:not([aria-disabled=true]):active { transform: none; }
 }
+
+/* Dedicated IP is an optional service on a single subscription. */
+.pn-page .pip {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  border-color: color-mix(in srgb, var(--blue) 25%, var(--edge));
+  background: linear-gradient(140deg, #258aff15, transparent 56%), var(--card);
+}
+.pip header, .pip-row, .pip-meter span, .pip-address > span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pip header h2 { font-size: 17px; margin-right: auto; }
+.pip .pip-icon, .pip .pip-refresh { display: grid; place-items: center; width: 35px; height: 35px; padding: 0; border-radius: 12px; }
+.pip-icon, .pip-badge { background: color-mix(in srgb, var(--blue) 12%, transparent); color: var(--blue); }
+.pip-badge { padding: 4px 9px; font-size: 12px; font-weight: 600; border-radius: 20px; }
+.pn-page .pip p { margin: 0; color: var(--text); }
+.pip img { vertical-align: middle; flex: none; border-radius: 4px; box-shadow: 0 0 0 1px var(--edge); }
+.pip .button { display: flex; align-items: center; justify-content: center; gap: 8px; white-space: normal; }
+.pip .pip-address, .pip-stats, .pip-form { display: grid; gap: 10px; min-width: 0; }
+.pip .pip-address .button { justify-content: space-between; flex-wrap: wrap; font-size: 19px; font-variant-numeric: tabular-nums; }
+.pip .pip-address small { color: var(--muted); }
+.pip-row, .pip-meter span { justify-content: space-between; font-size: 14px; }
+.pip-meter { display: grid; gap: 6px; }
+.pip-meter progress { appearance: none; border: 0; width: 100%; height: 6px; border-radius: 6px; overflow: hidden; }
+.pip-meter progress::-webkit-progress-bar { background-color: var(--edge); }
+.pip-meter progress::-webkit-progress-value { background: linear-gradient(90deg, #2e7fee, #40c1cb); border-radius: 6px; }
+.pip-meter progress.high::-webkit-progress-value { background: #e68a17; }
+.pip-form { border-top: 1px solid var(--edge); padding-top: 12px; }
+.pip-grid, .pip-methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(133px, 100%), 1fr)); gap: 7px; }
+.pip-grid { max-height: 255px; overflow: auto; overscroll-behavior: contain; padding: 2px; }
+.pip .pip-grid .button { justify-content: flex-start; text-align: left; gap: 6px; padding: 9px 6px; font-size: 12px; }
+.pip .pip-methods .button { padding: 9px 5px; gap: 4px; }
+.pip .button[aria-pressed=true] { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 12%, transparent); color: var(--blue); }
+.pip .button.primary { padding-inline: 8px; font-size: 14px; }
+@container (max-width: 325px) {
+  .pip .pip-grid .button { padding-inline: 4px; gap: 4px; }
+  .pip .pip-grid img { width: 20px; height: 15px; }
+}
