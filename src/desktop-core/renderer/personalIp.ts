@@ -38,6 +38,11 @@ export class PersonalIpPanel {
     const form = this.form?.id === item.uuid ? this.form : undefined;
     const active = ip.state === "active";
     const waiting = ip.state === "waiting";
+    const activationNote = t("Активируем IP в течение 24 часов после оплаты. Сообщим, когда адрес будет готов.",
+      "We’ll activate your IP within 24 hours of payment and notify you when it’s ready.");
+    const paidNote = ip.address
+      ? t("Оплата получена. Сообщим, когда продлим адрес.", "Payment received. We’ll notify you when your IP is renewed.")
+      : t("Оплата получена. Активируем IP в течение 24 часов.", "Payment received. We’ll activate your IP within 24 hours.");
     const sell = !ip.refundPending && (active || ip.state === "available");
     const country = active ? ip.country : form && ip.countries.includes(form.country) ? form.country : "";
     const date = (value: string | number) => new Date(value).toLocaleString(locale, {
@@ -71,7 +76,7 @@ export class PersonalIpPanel {
       ${ip.address && ip.state !== "suspended" ? button("rules", glyph("split", 17) + t("Маршруты сайтов", "Website routes")) : ""}
       ${ip.refundPending || ip.state === "suspended" ? `${ip.refundPending ? `<p>${t("Заявка на возврат принята. Повторно платить не нужно.", "Refund requested. No further payment is needed.")}</p>` : ""}
         ${button("support", t("Написать в поддержку", "Contact support"))}`
-        : waiting ? `<p>${ip.country && !ip.address ? countryLabel(ip.country, locale) : ""} ${t("Оплата получена. Сообщим, когда всё будет готово.", "Payment received. We’ll let you know when it’s ready.")}</p>` : ""}
+        : waiting ? `<p>${ip.country && !ip.address ? countryLabel(ip.country, locale) : ""} ${paidNote}</p>` : ""}
       ${this.checkOrders === item.uuid && sell ? `<p role="status">${t("Перед повторной оплатой проверьте заказ.", "Check your order before paying again.")}</p>` : ""}
       ${waiting || this.checkOrders === item.uuid ? button("orders", t("Мои заказы", "My orders")) : ""}
       ${!sell ? "" : !form ? button("open", `${active ? t("Продлить", "Renew") : t("Подключить", "Get IP")} · ${price}`, "", "primary")
@@ -91,7 +96,7 @@ export class PersonalIpPanel {
               return button(id, (form.method === id ? glyph("check", 16) : "") + name + (feePercent ? ` · +${feePercent}%` : ""),
                 `aria-pressed="${form.method === id}"`);
             }).join("")}</div>
-            <small>${active ? t("Продлим тот же адрес после оплаты.", "We’ll renew the same IP after payment.") : t("После оплаты подключим IP вручную и сообщим, когда он будет готов.", "We’ll set up your IP manually after payment and notify you.")}</small>
+            <small>${active ? t("Продлим тот же адрес после оплаты.", "We’ll renew the same IP after payment.") : activationNote}</small>
             ${button("pay", this.pending ? t("Готовим оплату…", "Preparing checkout…") : t("Перейти к оплате", "Continue to payment") + " · " + price, this.pending ? "disabled" : "", "primary")}`}
         </div>`}
     </section>`;
