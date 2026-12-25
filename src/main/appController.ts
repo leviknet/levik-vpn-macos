@@ -49,7 +49,8 @@ import { decryptTunnelProfile, prepareTunnelProfile, ruleRoutingKey } from "./vp
 import type { PreparedTunnelProfile } from "./vpn/tunnelProfile";
 import { buildXrayConfig } from "./vpn/xrayConfig";
 import { XrayManager } from "./vpn/xrayManager";
-import { measureServerLatencies, extractServerEndpoint } from "./vpn/serverPinger";
+import { measureServerLatencies, extractServerEndpoint, retainedEndpointPings } from "./vpn/serverPinger";
+import { TunnelPings } from "../desktop-core/main/vpn/tunnelPings";
 import { EXTERNAL_AUTO_ID, retainExternalPool, removeDesktopExternalPool, findExternalServer } from "./vpn/externalPool";
 import { openRouteProbe, measureRouteCandidates, measuredRouteUsable, type RouteMeasurement, type RouteProbeCandidate } from "./vpn/routeProbe";
 import type { LiveAutoUpdate } from "./vpn/smartAutoLiveRuntime";
@@ -314,6 +315,8 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   /** When [serverLatencies] were last measured outside the tunnel; 0 when never. */
   private latenciesMeasuredAt = 0;
   private endpointLatencies: Record<string, number | null> = {};
+  private endpointNetwork: string | null = null;
+  private readonly tunnelPings = new TunnelPings();
   private routeMeasurements: Record<string, RouteMeasurement> = {};
   private routeMeasurementKeys: Record<string, string> = {};
   private routeMeasurementNetwork: string | null = null;
@@ -606,6 +609,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       message: this.uiText("Не удалось подтвердить маршрут. Переподключитесь или повторите выбор.", "Could not confirm the route. Reconnect or try selecting it again."),
     } : connected ? this.state.hotSwitch ?? null : null;
     const snapshot = structuredClone({ ...this.state, hotSwitch, hotSwitchServerIds });
+    if (hotSwitchServerIds.length && this.tunnelPings.hasResults) {
+      this.tunnelPings.fill(snapshot.serverLatencies, hotSwitchServerIds, this.xray.serviceRoutes?.authentication, this.protocolHistory.networkKey());
+    }
     for (const server of snapshot.servers) delete server.trustTunnel;
     return snapshot;
   }
@@ -847,6 +853,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     if (result.status === "applied") {
       rememberAutomaticMain(config, result.serverId, false);
       this.state.selectedServerId = result.serverId;
+      void this.pingInstalledRoutes();
       const applied = this.uiText(`Новые соединения — через ${server.name}. Ранее открытые могут сохранять прежний выход.`,
         `New connections use ${server.name}. Existing connections may keep their previous exit.`);
       this.patch({ statusDetail: this.serviceConnectionDetail(server),
@@ -1242,24 +1249,60 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     }
   }
 
-  async pingServers(): Promise<void> {
+  async pingServers(catalog = false): Promise<void> {
+    // Inside the TUN a TCP connect can finish locally even when the server is down.
+    if (this.tunnelCapturesPings()) {
+      await Promise.all([this.refreshLiveLoad(), catalog && this.pingInstalledRoutes(true)]);
+      return;
+    }
     if (this.pingPromise) return this.pingPromise;
-    // With the tunnel up the app's own sockets enter it, and the core accepts
-    // every TCP connection locally in under a millisecond, even to a dead
-    // server. Such pings would rank servers at random; the last direct ones stay.
-    if (this.tunnelCapturesPings()) return this.refreshLiveLoad();
-    const servers = [...this.state.servers];
-    this.pingPromise = (async () => {
+    const servers = this.state.servers;
+    const profile = this.profile;
+    const network = this.protocolHistory.networkKey();
+    const active = () => this.profile === profile && this.state.servers === servers && !this.tunnelCapturesPings();
+    const pending = (async () => {
       const disabled = this.disabledProtocols();
       const allowed = servers.filter((server) => !disabled.has(protocolOf(server)));
-      const [latencies] = await Promise.all([measureServerLatencies(allowed), this.refreshLiveLoad()]);
-      if (!sameServers(servers, this.state.servers) || this.tunnelCapturesPings()) return;
-      this.latenciesMeasuredAt = Date.now();
+      const selected = this.state.selectedServerId;
+      allowed.sort((a, b) => Number(b.id === selected) - Number(a.id === selected));
+      const [latencies] = await Promise.all([measureServerLatencies(allowed, active, (id, value) => {
+        if (!active() || network !== this.protocolHistory.networkKey()) return;
+        const sameNetwork = network === this.endpointNetwork;
+        if (!sameNetwork) this.endpointLatencies = {};
+        this.endpointNetwork = network;
+        this.endpointLatencies[id] = value;
+        const server = servers.find((item) => item.id === id);
+        const route = server && this.measuredRoute(server, Date.now());
+        const ms = route?.medianMs != null ? Math.round(route.medianMs) : value;
+        this.patch({ serverLatencies: { ...(sameNetwork ? this.state.serverLatencies : {}), [id]: ms } });
+      }), this.refreshLiveLoad()]);
+      if (!active() || network !== this.protocolHistory.networkKey()) return;
+      this.endpointNetwork = network;
       this.endpointLatencies = latencies;
+      this.latenciesMeasuredAt = Date.now();
       this.patch({ serverLatencies: this.displayedRouteLatencies(latencies) });
       await this.followBestServer(servers);
-    })().finally(() => { this.pingPromise = null; });
-    return this.pingPromise;
+    })();
+    this.pingPromise = pending;
+    try { await pending; }
+    finally { if (this.pingPromise === pending) this.pingPromise = null; }
+  }
+
+  private async pingInstalledRoutes(catalog = false): Promise<void> {
+    const config = this.lastConfig;
+    const routes = this.xray.serviceRoutes;
+    const auth = routes?.authentication;
+    const candidates = config && compiledServiceRoutes(config)?.automatic?.candidates;
+    if (!auth || !candidates || this.guestConnection.active || this.state.status !== "connected") return;
+    const selected = routes.mainServerId ?? this.state.selectedServerId;
+    const network = this.protocolHistory.networkKey();
+    await this.tunnelPings.refresh({
+      auth, network, candidates: catalog ? candidates : candidates.filter(({ id }) => id === selected),
+      eligible: (id) => this.lastConfig === config && this.xray.isRunning() && this.state.status === "connected"
+        && routes.authentication === auth && network === this.protocolHistory.networkKey()
+        && this.state.serverLatencies[id] == null && this.canManualHotSwitch(id),
+      changed: () => this.emitChanged(),
+    });
   }
 
   private tunnelCapturesPings(): boolean {
@@ -1594,7 +1637,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     const response = await this.withSession((accessToken) => this.api.tunnelProfile(accessToken, subscriptionId));
     if (this.guestConnection.active || this.accessToken !== token || this.state.selectedSubscriptionId !== subscriptionId) return;
     if (background && ["connecting", "reconnecting", "disconnecting"].includes(this.state.status)) return;
-    this.invalidateRouteMeasurements();
+    if (this.routeProbeAbort || this.state.status === "connecting") this.cancelRouteProbes();
     const plaintext = decryptTunnelProfile(this.identity, response.profile);
     try {
       const profile = prepareTunnelProfile(plaintext, subscriptionId);
@@ -1602,6 +1645,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
       retainExternalPool(profile, this.profile);
       this.externalProfileFetchedAt = Date.now();
       if (this.profile?.subscriptionId === profile.subscriptionId && this.profile.serviceRoutes) profile.serviceRoutes = this.profile.serviceRoutes;
+      this.adoptPingProfile(profile);
       this.profile = profile;
       const selected = this.state.selectedServerId;
       const serverId = profile.servers.some((item) => item.id === selected)
@@ -1609,7 +1653,8 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         : this.bestServer(profile.servers)?.id ?? null;
       await this.secureStore.put("tunnel_profile", Buffer.from(JSON.stringify(profile)));
       if (serverId) await this.secureStore.put("selected_server", Buffer.from(serverId));
-      this.patch({ servers: profile.servers, serverLatencies: {}, selectedServerId: serverId, selectedSubscriptionId: subscriptionId });
+      this.patch({ servers: profile.servers, serverLatencies: this.displayedRouteLatencies(this.endpointLatencies, profile.servers),
+        selectedServerId: serverId, selectedSubscriptionId: subscriptionId });
       await this.reconcileFavorites();
       void this.pingServers();
     } finally {
@@ -2741,6 +2786,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     this.approvalsTimer = null;
     this.sentPresence = null;
     this.accessToken = null;
+    this.adoptPingProfile(null);
     this.profile = null;
     this.externalSelected = null;
     this.lastServiceRouteReport = null;
@@ -3406,9 +3452,18 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     return measuredRouteUsable(measurement, now) ? measurement : undefined;
   }
 
-  private displayedRouteLatencies(endpointLatencies: Record<string, number | null>): Record<string, number | null> {
+  private adoptPingProfile(profile: PreparedTunnelProfile | null): void {
+    this.pingPromise = null;
+    this.endpointLatencies = profile && this.endpointNetwork === this.protocolHistory.networkKey()
+      ? retainedEndpointPings(this.profile, profile, this.endpointLatencies) : {};
+    if (!Object.keys(this.endpointLatencies).length) this.latenciesMeasuredAt = 0;
+    if (profile?.subscriptionId !== this.profile?.subscriptionId) this.tunnelPings.clear();
+    if (profile && profile.subscriptionId !== this.profile?.subscriptionId) this.invalidateRouteMeasurements();
+  }
+
+  private displayedRouteLatencies(endpointLatencies: Record<string, number | null>, servers = this.state.servers): Record<string, number | null> {
     const displayed = { ...endpointLatencies };
-    for (const server of this.state.servers) {
+    for (const server of servers) {
       const route = this.measuredRoute(server, Date.now());
       if (route?.medianMs !== null && route?.medianMs !== undefined) displayed[server.id] = Math.round(route.medianMs);
     }
@@ -3680,6 +3735,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
   }
 
   private recordConnected(): void {
+    void this.pingInstalledRoutes();
     void this.xray.serviceRoutes?.setAutomaticEnabled?.(this.state.settings.automaticServer).catch(() => {});
     this.lastWorkingServerId = this.state.selectedServerId;
     this.telemetry.record((session) => session.connected());
@@ -3704,6 +3760,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     }
     if (patch.status && patch.status !== "connected") patch.hotSwitch = null;
     const statusChanged = patch.status !== undefined && patch.status !== this.state.status;
+    if (statusChanged && patch.status !== "connected") this.tunnelPings.clear();
     if (patch.status && statusChanged && !this.guestConnection.active) {
       const detail = patch.statusDetail ?? null;
       this.diskLog?.write(`Состояние: ${patch.status}${detail ? ` — ${detail}` : ""}`);

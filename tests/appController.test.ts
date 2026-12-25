@@ -1,3 +1,7 @@
+import * as pingProfiles from "../src/main/vpn/tunnelProfile";
+import * as pingRoutes from "../src/main/vpn/serviceRoutes";
+import * as livePingProbes from "../src/desktop-core/main/vpn/routeProbe";
+import { mainServerSourceKey as pingSourceKey } from "../src/desktop-core/main/vpn/manualHotSwitch";
 import * as updateNews from "../src/desktop-core/main/updateNews";
 import * as supportNotes from "../src/main/diagnostics/supportNote";
 import { createReplyKey, openReply } from "../src/main/platform/remoteCommands";
@@ -753,5 +757,84 @@ describe("support requests and manual disconnect", () => {
     await controller.selectServer("other");
     expect(connect).not.toHaveBeenCalled();
     expect(state.selectedServerId).not.toBe("other");
+  });
+});
+
+describe("server latency with a running tunnel", () => {
+  const item = (id: string, port: number) => ({
+    id, tag: id, name: "Berlin", countryCode: "DE",
+    outbound: { protocol: "vless", tag: id, settings: { address: "example.com", port } },
+  });
+
+  it("preserves direct pings across a connected profile refresh only for identical endpoints on the same network", async () => {
+    const controller = new AppController();
+    controller.cancelLogin();
+    const first = item("one", 443), second = item("two", 8443);
+    const profile = { profileId: "original", subscriptionId: "test", subscriptionExpiresAt: null,
+      servers: [first, second], directCidrs: [], directDomains: [], proxyDomains: [] };
+    const previous = { one: 44, two: 77 };
+    const state = Reflect.get(controller, "state");
+    Object.assign(state, { servers: profile.servers, status: "connected", selectedSubscriptionId: "test", selectedServerId: first.id, serverLatencies: previous });
+    Reflect.set(controller, "profile", profile);
+    Reflect.set(controller, "endpointLatencies", previous);
+    Reflect.set(controller, "endpointNetwork", "wifi");
+    Reflect.set(controller, "refreshLiveLoad", async () => {});
+    Reflect.set(controller, "reconcileFavorites", async () => {});
+    Reflect.set(controller, "withSession", async () => ({ profile: {} }));
+    Reflect.set(controller, "secureStore", { put: async () => {} });
+    Reflect.set(controller, "xray", { isRunning: () => true });
+    let network = "wifi";
+    Reflect.set(controller, "protocolHistory", { networkKey: () => network });
+    const decrypt = vi.spyOn(pingProfiles, "decryptTunnelProfile").mockImplementation(() => Buffer.alloc(1));
+    const prepare = vi.spyOn(pingProfiles, "prepareTunnelProfile").mockImplementation(() =>
+      ({ ...profile, profileId: "reissued", servers: [item("two", 9443), item("one", 443)] }));
+    try {
+      const reload = Reflect.get(controller, "loadTunnelProfile") as (subscription: string) => Promise<void>;
+      await reload.call(controller, "test");
+      expect(controller.snapshot().serverLatencies).toEqual({ one: 44 });
+      network = "mobile";
+      await reload.call(controller, "test");
+      expect(controller.snapshot().serverLatencies).toEqual({});
+    } finally { decrypt.mockRestore(); prepare.mockRestore(); }
+  });
+
+  it("fills a missing measurement through the installed route and rejects it after replacing the endpoint", async () => {
+    const controller = new AppController();
+    controller.cancelLogin();
+    const first = item("one", 443), second = item("two", 8443);
+    const servers = [first, second];
+    const config = pingRoutes.withServiceRoutes({
+      dns: { servers: ["1.1.1.1"] }, routing: { rules: [] }, outbounds: [first.outbound], inbounds: [],
+    }, {
+      policy: undefined, selected: first, servers, automaticServer: false, directTag: "direct", prepareOutbound: (server) => server.outbound,
+    });
+    const auth = pingRoutes.compiledServiceRoutes(config)?.auth;
+    expect(auth).toBeDefined();
+    const state = Reflect.get(controller, "state");
+    Object.assign(state, { servers, status: "connected", selectedServerId: first.id, serverLatencies: { two: 37 } });
+    Reflect.set(controller, "profile", { subscriptionId: "test", servers });
+    Reflect.set(controller, "lastConfig", config);
+    Reflect.set(controller, "installedMainSources", new WeakMap([[config, new Map(servers.map((server) => [server.id, pingSourceKey(server)]))]]));
+    Reflect.set(controller, "refreshLiveLoad", async () => {});
+    let network = "wifi";
+    Reflect.set(controller, "protocolHistory", { networkKey: () => network });
+    Reflect.set(controller, "xray", {
+      isRunning: () => true,
+      serviceRoutes: { authentication: auth, mainServerId: first.id, selectableMainIds: ["one", "two"], canSelectMain: () => true },
+    });
+    const open = vi.spyOn(livePingProbes, "openExistingRouteProbe").mockResolvedValue({
+      latency: async () => ({ values: [49, 51, 56], setupMs: 200, failed: 0 }), close: async () => {}, transfer: vi.fn(),
+    });
+    try {
+      await controller.pingServers(true);
+      expect(open).toHaveBeenCalledOnce();
+      expect(controller.snapshot().serverLatencies).toEqual({ one: 51, two: 37 });
+      expect(state.serverLatencies).toEqual({ two: 37 });
+      network = "mobile";
+      expect(controller.snapshot().serverLatencies.one).toBeUndefined();
+      network = "wifi";
+      state.servers = [item("one", 9443), second];
+      expect(controller.snapshot().serverLatencies.one).toBeUndefined();
+    } finally { open.mockRestore(); }
   });
 });

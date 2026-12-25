@@ -41,6 +41,7 @@ let state: AppSnapshot | null = null;
 let guestScreenOpen = false;
 type ViewTab = AppTab | "devices" | "drop" | "settings";
 let activeTab: ViewTab = "home";
+let pingedCatalog: AppSnapshot["status"] | null = null;
 let quickPanel: QuickDialog | null = null;
 let pauseMinutes: 15 | 60 = 15;
 const systemTheme = window.matchMedia?.("(prefers-color-scheme: light)");
@@ -257,6 +258,12 @@ function renderContent(preserveScroll: boolean): void {
   bindApprovalDialog();
   bindRemoteDialog();
   bindDrop();
+  if (activeTab !== "servers") pingedCatalog = null;
+  else if (pingedCatalog !== state.status && !state.busy && state.servers.length) {
+    pingedCatalog = state.status;
+    const { serverLatencies, servers } = state;
+    if (servers.some(({ id }) => id !== EXTERNAL_AUTO_ID && serverLatencies[id] == null)) void run(() => window.levik.pingServers());
+  }
   if (activeTab === "devices") loadRemoteIfStale();
   if (activeTab === "drop") loadDropIfStale();
   applyProgressWidths();

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createSocket, type RemoteInfo, type Socket as UdpSocket } from "node:dgram";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import { extractServerEndpoint, measureServerLatency } from "../src/main/vpn/serverPinger";
+import { extractServerEndpoint, measureServerLatencies, measureServerLatency } from "../src/main/vpn/serverPinger";
 import type { TunnelServer } from "../src/shared/contracts";
 
 describe("macOS server pinger", () => {
@@ -33,7 +33,7 @@ describe("macOS server pinger", () => {
     expect(extractServerEndpoint(outbound)).toEqual({ host: "hy.example.com", port: 8443 });
   });
 
-  it.each(["hysteria", "hysteria2", "tuic"])("measures %s on a UDP-only QUIC endpoint", async (protocol) => {
+  it.each(["hysteria", "hysteria2", "tuic", "trusttunnel-h3"])("measures %s on a UDP-only QUIC endpoint", async (protocol) => {
     await withUdpServer(async (socket, port) => {
       const incoming = nextProbe(socket);
       const measurement = measureServerLatency(server({ protocol, settings: { address: "127.0.0.1", port } }));
@@ -89,6 +89,26 @@ describe("macOS server pinger", () => {
       } finally {
         await new Promise<void>((resolve) => tcp.close(() => resolve()));
       }
+    });
+  }, 7_000);
+
+  it("reports the fast server before the silent one and stops publishing when the tunnel starts", async () => {
+    await withUdpServer(async (_socket, port) => {
+      const tcp = createServer((socket) => socket.destroy());
+      await new Promise<void>((resolve) => tcp.listen(0, "127.0.0.1", resolve));
+      try {
+        const address = tcp.address();
+        if (!address || typeof address === "string") throw new Error("Missing TCP address");
+        const reported: string[] = [];
+        let active = true;
+        const results = await measureServerLatencies([
+          { ...server({ protocol: "hysteria", settings: { address: "127.0.0.1", port } }), id: "silent" },
+          { ...server({ protocol: "vless", settings: { address: "127.0.0.1", port: address.port } }), id: "fast" },
+        ], () => active, (id) => { reported.push(id); active = false; });
+        expect(reported).toEqual(["fast"]);
+        expect(results.fast).toBeGreaterThan(0);
+        expect(results.silent).toBeUndefined();
+      } finally { await new Promise<void>((resolve) => tcp.close(() => resolve())); }
     });
   }, 7_000);
 

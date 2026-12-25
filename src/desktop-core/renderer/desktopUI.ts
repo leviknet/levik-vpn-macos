@@ -96,9 +96,12 @@ export function dashboard(model: Dashboard, locale: DesktopLocale, escape: Escap
     en ? "Traffic is going directly" : "Трафик идёт напрямую";
   const serverLabel = (item: ServerChoice) => {
     const ms = item.latency;
+    const latency = ms != null && Number.isFinite(ms) && ms > 0
+      ? `<span class="quick-ms${ms >= 100 ? " slow" : ""}">${glyph("signal", 17)}${copy.servers.latency(Math.round(ms))}</span>`
+      : item.id ? `<span class="quick-ms" title="${ms === null ? copy.servers.noResponse : copy.servers.unmeasured}">${glyph("signal", 17)}—</span>` : "";
     return `<span class="quick-flag">${item.flagSvg || glyph("wand", 22)}</span>
       <span class="quick-label"><strong>${escape(item.title)}</strong>${item.caption || item.reconnect ? `<small class="${item.reconnect ? "reconnect" : ""}">${escape(item.reconnect || item.caption)}</small>` : ""}</span>
-      ${ms != null && Number.isFinite(ms) && ms > 0 ? `<span class="quick-ms${ms >= 100 ? " slow" : ""}">${glyph("signal", 17)}${Math.round(ms)} ${en ? "ms" : "мс"}</span>` : ""}`;
+      ${latency}`;
   };
   const pause = en ? "Pause" : "Приостановить";
   const mode = en ? "VPN mode" : "Режим VPN";

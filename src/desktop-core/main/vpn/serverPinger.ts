@@ -4,6 +4,7 @@ import { Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { randomBytes } from "node:crypto";
 import type { PortableTunnelServer as TunnelServer } from "../../shared/contracts";
+import { mainServerSourceKey } from "./manualHotSwitch";
 
 const TIMEOUT_MS = 3_000;
 const MAX_ENDPOINT_DEPTH = 6;
@@ -24,9 +25,9 @@ const PROBE_STAGGER_MS = 150;
  * unanswered: a single probe that lost its first packet looked a second
  * slower than the server is.
  */
-export async function measureServerLatency(server: TunnelServer): Promise<number | null> {
+export async function measureServerLatency(server: TunnelServer, active = () => true): Promise<number | null> {
   const probes = Array.from({ length: PROBES }, (_, index) =>
-    new Promise<void>((resolve) => setTimeout(resolve, index * PROBE_STAGGER_MS)).then(() => probeServerLatency(server)));
+    new Promise<void>((resolve) => setTimeout(resolve, index * PROBE_STAGGER_MS)).then(() => active() ? probeServerLatency(server, active) : null));
   return robustLatency(await Promise.all(probes));
 }
 
@@ -37,27 +38,53 @@ export function robustLatency(values: ReadonlyArray<number | null>): number | nu
   return answered[Math.floor(answered.length / 2)]!;
 }
 
-async function probeServerLatency(server: TunnelServer): Promise<number | null> {
+async function probeServerLatency(server: TunnelServer, active: () => boolean): Promise<number | null> {
   const endpoint = extractServerEndpoint(server.outbound);
   if (!endpoint) return null;
   const protocol = firstString(server.outbound.protocol, server.outbound.type)?.toLowerCase() ?? "";
+  if (protocol === "trusttunnel-h3") return measureUdp(endpoint, active);
   if (["hysteria", "hysteria2", "tuic", "wireguard"].includes(protocol)) {
-    return await measureUdp(endpoint) ?? measureTcp(endpoint);
+    return await measureUdp(endpoint, active) ?? (active() ? measureTcp(endpoint) : null);
   }
   return measureTcp(endpoint);
 }
 
-export async function measureServerLatencies(servers: TunnelServer[]): Promise<Record<string, number | null>> {
+export async function measureServerLatencies(
+  servers: TunnelServer[],
+  active = () => true,
+  report?: (id: string, value: number | null) => void,
+): Promise<Record<string, number | null>> {
   const result: Record<string, number | null> = {};
   let nextIndex = 0;
   const workers = Array.from({ length: Math.min(MAX_PARALLEL_PROBES, servers.length) }, async () => {
-    while (nextIndex < servers.length) {
+    while (nextIndex < servers.length && active()) {
       const server = servers[nextIndex++];
-      if (server) result[server.id] = await measureServerLatency(server);
+      if (!server) return;
+      const latency = await measureServerLatency(server, active);
+      if (!active()) return;
+      result[server.id] = latency;
+      report?.(server.id, latency);
     }
   });
   await Promise.all(workers);
   return result;
+}
+
+type PingProfile = { subscriptionId: string; servers: Array<TunnelServer & { countryCode: string }> };
+
+/** Reissuing a profile can change a transport or its credentials under an existing ID. */
+export function retainedEndpointPings(
+  previous: PingProfile | null, next: PingProfile, values: Record<string, number | null>,
+): Record<string, number | null> {
+  if (previous?.subscriptionId !== next.subscriptionId) return {};
+  const old = new Map(previous.servers.map((server) => [server.id, server]));
+  const retained: Record<string, number | null> = {};
+  for (const server of next.servers) {
+    const source = old.get(server.id);
+    const ms = values[server.id];
+    if (source && typeof ms === "number" && mainServerSourceKey(source) === mainServerSourceKey(server)) retained[server.id] = ms;
+  }
+  return retained;
 }
 
 export function extractServerEndpoint(outbound: Record<string, unknown>): ServerEndpoint | null {
@@ -102,9 +129,10 @@ function measureTcp(endpoint: ServerEndpoint): Promise<number | null> {
   });
 }
 
-async function measureUdp(endpoint: ServerEndpoint): Promise<number | null> {
+async function measureUdp(endpoint: ServerEndpoint, active: () => boolean): Promise<number | null> {
   try {
     const address = await lookup(endpoint.host);
+    if (!active()) return null;
     return await new Promise((resolve) => {
       const socket = createSocket(address.family === 6 ? "udp6" : "udp4");
       const probe = buildQuicProbePacket();
