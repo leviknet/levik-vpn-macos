@@ -2019,7 +2019,9 @@ export class AppController extends EventEmitter<AppControllerEvents> {
         this.xray.serviceRoutes?.setPolicySuspended(true);
         if (previous) this.serviceRouteStatusChanged({ revision: previous.revision, fingerprint: previous.fingerprint,
           state: "suspended", routes: [], detail: "excluded_mode" });
-        this.patch({ serviceRouteNotice: this.uiText("В текущем способе подключения сервисные маршруты не применяются.", "Service routes are not applied with the current connection mode.") });
+        this.patch({ serviceRouteNotice: profile.ltePersonal?.entry === endpoint.host && endpoint.port === 443
+          ? this.uiText("На основном LTE действуют только правила выделенного IP из загруженной подписки.", "Metered LTE uses only the dedicated IP rules in the loaded subscription.")
+          : this.uiText("В текущем способе подключения сервисные маршруты не применяются.", "Service routes are not applied with the current connection mode.") });
         return false;
       }
       const policy = parseServiceRoutePolicy(response.profile);

@@ -1,3 +1,4 @@
+import { ltePersonalRoute } from "../../desktop-core/main/vpn/ltePersonal";
 import { applyRemoteTlsFragment } from "../../desktop-core/main/vpn/transportPolicy";
 import { BUILTIN_XHTTP_MUX_HOST, withXhttpMux } from "../../desktop-core/main/vpn/xhttpMux";
 import { EXTERNAL_AUTO_ID } from "../../shared/externalPool";
@@ -60,6 +61,8 @@ export function buildXrayConfig(
   const proxyDomains = [...profile.proxyDomains];
   if (settings.routingMode === "blockedOnly") proxyDomains.push(...BLOCKED_DOMAINS);
 
+  const lte = ltePersonalRoute(profile.ltePersonal, server, profile.servers,
+    settings.splitTunnelMode === "only" ? settings.splitTunnelProcesses : undefined);
   const includedAppRule: Record<string, unknown> | undefined = settings.splitTunnelMode === "only" && settings.splitTunnelProcesses.length
     ? { type: "field", process: settings.splitTunnelProcesses, outboundTag: server.tag } : undefined;
 
@@ -70,6 +73,7 @@ export function buildXrayConfig(
     ...(settings.splitTunnelMode === "bypass" && settings.splitTunnelProcesses.length
       ? [{ type: "field", process: settings.splitTunnelProcesses, outboundTag: "levik-direct" }]
       : []),
+    ...lte.rules,
     ...(includedAppRule ? [includedAppRule] : []),
     ...(proxyDomains.length ? [{ type: "field", domain: unique(proxyDomains), outboundTag: server.tag }] : []),
     ...(profile.directCidrs.length ? [{ type: "field", ip: profile.directCidrs, outboundTag: "levik-direct" }] : []),
@@ -102,6 +106,7 @@ export function buildXrayConfig(
     inbounds: [tunInbound(settings.dnsServer)],
     outbounds: [
       selectedOutbound,
+      ...lte.outbounds,
       // Answer unsupported records immediately; dropping HTTPS/SVCB queries
       // makes browsers wait for DNS timeouts before opening a connection.
       { tag: "levik-dns-out", protocol: "dns", settings: {} },

@@ -1,3 +1,4 @@
+import { parseLtePersonal, type LtePersonal } from "../../desktop-core/main/vpn/ltePersonal";
 import { type ExternalPool } from "./externalPool";
 import { parseServiceRoutePolicy, type ServiceRoutePolicy } from "./serviceRoutes";
 import { isIPv4 } from "node:net";
@@ -11,6 +12,7 @@ import { extractServerEndpoint } from "./serverPinger";
 export interface PreparedTunnelProfile {
   externalPool?: ExternalPool;
   serviceRoutes?: ServiceRoutePolicy;
+  ltePersonal?: LtePersonal;
   profileId: string;
   subscriptionId: string;
   subscriptionExpiresAt: string | null;
@@ -29,7 +31,7 @@ interface RawTunnelProfile {
   issuedAt: string;
   subscriptionExpiresAt?: string | null;
   source: { mediaType: string; content: string };
-  routing?: { directCidrs?: string[]; directDomains?: string[]; proxyDomains?: string[] };
+  routing?: { ltePersonal?: unknown; directCidrs?: string[]; directDomains?: string[]; proxyDomains?: string[] };
 }
 
 export function decryptTunnelProfile(identity: DeviceIdentity, envelope: TunnelProfileEnvelope): Buffer {
@@ -74,8 +76,10 @@ export function prepareTunnelProfile(plaintext: Uint8Array, expectedSubscription
   if (servers.length === 0 && placeholder) throw new Error(placeholderMessage(placeholder.name));
   if (servers.length === 0 || servers.length > 200) throw new Error("В профиле нет совместимых серверов");
   const serviceRoutes = parseServiceRoutePolicy(raw.serviceRoutes);
+  const ltePersonal = parseLtePersonal(raw.routing?.ltePersonal);
   return {
     ...(serviceRoutes ? { serviceRoutes } : {}),
+    ...(ltePersonal ? { ltePersonal } : {}),
     profileId: raw.profileId,
     subscriptionId: raw.subscriptionId,
     subscriptionExpiresAt: raw.subscriptionExpiresAt ?? null,

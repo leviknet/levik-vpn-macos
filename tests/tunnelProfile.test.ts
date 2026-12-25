@@ -450,3 +450,33 @@ describe("remote TLS fragmentation in the compiled tunnel", () => {
   });
 
 });
+
+it("chains only the metered LTE profile and fails closed for private domains", () => {
+  const links = [
+    "vless://11111111-1111-4111-8111-111111111111@entry.example:443?type=xhttp&security=tls#🇷🇺 LTE",
+    "vless://22222222-2222-4222-8222-222222222222@private.example:10443?type=xhttp&security=reality&sni=private.example&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA#🏠",
+    "vless://33333333-3333-4333-8333-333333333333@other.example:443?type=xhttp&security=tls#🇷🇺 LTE",
+  ];
+  const ltePersonal = { entry: "entry.example", exit: "private.example",
+    rules: [{ personal: true, domains: ["domain:claude.ai"] }] };
+  const make = (routes?: unknown) => prepareTunnelProfile(Buffer.from(JSON.stringify({
+    version: 1, subscriptionId: "test", profileId: "id", source: { content: links.join("\n") },
+    routing: { ltePersonal: routes },
+  })), "test");
+  const p = make(ltePersonal);
+  const primary = p.servers[0]!;
+  const cfg = buildXrayConfig(p, primary, settings);
+  expect(cfg.outbounds).toContainEqual(expect.objectContaining({ tag: "levik-lte-personal",
+    streamSettings: expect.objectContaining({ sockopt: { dialerProxy: primary.tag } }) }));
+  expect(cfg.routing).toMatchObject({ rules: expect.arrayContaining([
+    expect.objectContaining({ domain: ["domain:claude.ai"], network: "udp", outboundTag: "levik-block" }),
+    expect.objectContaining({ domain: ["domain:claude.ai"], outboundTag: "levik-lte-personal" }),
+  ]) });
+  const blocked = buildXrayConfig({ ...p, servers: [primary] }, primary, settings);
+  expect(blocked.routing).toMatchObject({ rules: expect.arrayContaining([
+    expect.objectContaining({ domain: ["domain:claude.ai"], outboundTag: "levik-block" }),
+  ]) });
+  expect(JSON.stringify(blocked)).not.toContain("levik-lte-personal");
+  expect(buildXrayConfig(p, p.servers[2]!, settings)).toEqual(buildXrayConfig(make(), p.servers[2]!, settings));
+  expect(() => make({ ...ltePersonal, rules: [] })).toThrow();
+});
