@@ -5,9 +5,19 @@ import type { DesktopLocale } from "./locale";
 export type DropPlatform = "android" | "windows" | "macos" | "linux";
 export type DropState = "offered" | "active" | "paused" | "done" | "declined" | "cancelled" | "failed" | "expired";
 
-export interface DropDevice {
-  deviceId: string;
+export const DROP_PLATFORM_LABELS: Record<DropPlatform, string> = { android: "Android", windows: "Windows", macos: "macOS", linux: "Linux" };
+
+export interface DropDeviceLabel {
   name: string;
+  tag: string;
+}
+
+export function dropDeviceText(label: DropDeviceLabel): string {
+  return `${label.name} ${label.tag}`;
+}
+
+export interface DropDevice extends DropDeviceLabel {
+  deviceId: string;
   platform: DropPlatform;
   /** The app said in the last minutes that it can receive. */
   ready: boolean;
@@ -63,6 +73,7 @@ export interface DropSnapshot {
   /** The website offers LevikDrop. */
   available: boolean;
   loadedAt: number | null;
+  currentDevice: DropDeviceLabel | null;
   devices: DropDevice[];
   transfers: DropTransfer[];
   quota: { limitBytes: number; usedBytes: number; resetsAt: number } | null;

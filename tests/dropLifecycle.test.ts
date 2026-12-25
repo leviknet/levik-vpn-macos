@@ -27,6 +27,42 @@ function controllerFixture() {
   return {controller,stop,clear,drop: (Reflect.get(controller,"dropApi") as () => DropApi).call(controller)};
 }
 describe("Drop account lifecycle", () => {
+  it("keeps the same device tags across clients, readiness changes and transfer history", async () => {
+    const windows = { name: "Levik VPN for Windows", platform: "windows", ready: true, keyId: "k" };
+    const linux = { name: "Levik VPN for Linux", platform: "linux", ready: true, keyId: "k" };
+    const rows = [
+      { ...windows, deviceId: "office-windows-1" },
+      { ...linux, deviceId: "work-linux-box01" },
+      { ...windows, deviceId: "office-windows-2" },
+      { ...linux, deviceId: "work-linux-box02", ready: false },
+      { ...windows, deviceId: "office-windows-3", ready: false },
+    ];
+    let current = "office-windows-1";
+    const { engine } = await fixture({
+      devices: async () => ({ available: true, devices: rows.map(row => ({ ...row, current: row.deviceId === current })) }),
+      transfers: async () => ({ transfers: [{
+        id: "11111111-1111-4111-8111-111111111111", role: "sender", state: "done",
+        peerDeviceId: "office-windows-2", peerName: windows.name, peerPlatform: "windows",
+        fileCount: 1, totalBytes: 24, createdAt: "2026-10-25T00:00:00Z",
+      }] }),
+    });
+    await engine.refreshNow();
+    const initial = engine.snapshot();
+    expect(initial.devices.map(row => row.tag)).toEqual(["#SD2V5Y", "#9CP54R", "#XGEJN8", "#B3JB55"]);
+    expect(initial.currentDevice).toEqual({ name: "Windows", tag: "#AWTB3S" });
+    expect(initial.transfers[0]?.peerName).toBe("Windows #9CP54R");
+    current = "office-windows-2";
+    rows[0] = { ...windows, deviceId: "office-windows-1", name: "Рабочий ПК", ready: false };
+    rows.reverse();
+    await engine.refreshNow();
+    expect(engine.snapshot().currentDevice).toEqual({ name: "Windows", tag: "#9CP54R" });
+    expect(engine.snapshot().devices.at(-1)).toMatchObject({
+      deviceId: "office-windows-1", name: "Рабочий ПК", tag: "#AWTB3S", ready: false,
+    });
+    await engine.signedOut();
+    expect(engine.snapshot().currentDevice).toBeNull();
+  });
+
   it("ignores an old request's 401 after another account signed in", async () => {
     const {controller,drop,stop,clear}=controllerFixture(); const read=deferred<unknown>();
     Reflect.set(controller,"api",{dropDevices:()=>read.promise}); const request=drop.devices();

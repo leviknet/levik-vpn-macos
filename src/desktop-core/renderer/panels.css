@@ -229,6 +229,12 @@
 .pn-page .drop-transfer .remote-status { min-height: 0; margin: 6px 0; }
 .pn-page .drop-transfer .subscription-actions { padding: 6px 0 0; }
 .pn-page .drop-error { color: var(--danger-text, #ff7785); }
+.drop-device-label { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; vertical-align: middle; }
+.drop-device-label bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.drop-tag {
+  flex: none; padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, currentColor 9%, transparent);
+  color: var(--blue); font-size: 12px; font-weight: 600; letter-spacing: .3px; line-height: 1.4; white-space: nowrap;
+}
 .pn-feature .empty { padding: 20px; font-size: 14px; color: var(--muted); }
 .remote-dialog .remote-commands { grid-template-columns: 1fr; gap: 4px; min-height: 0; overflow-y: auto; }
 .remote-dialog .remote-command { border: 0; border-radius: 12px; width: 100%; text-align: left; min-height: 44px; justify-content: flex-start; white-space: normal; }

@@ -5,8 +5,8 @@
  * outside #app, so re-rendering the page does not restart their animations.
  */
 import type { DesktopLocale } from "../shared/locale";
-import { dropFileCount, dropStatusText, formatDropBytes, isOpenDropState } from "../shared/drop";
-import type { DropAnswer, DropControl, DropDevice, DropPlatform, DropSnapshot, DropTransfer } from "../shared/drop";
+import { DROP_PLATFORM_LABELS, dropDeviceText, dropFileCount, dropStatusText, formatDropBytes, isOpenDropState } from "../shared/drop";
+import type { DropAnswer, DropControl, DropDevice, DropDeviceLabel, DropSnapshot, DropTransfer } from "../shared/drop";
 
 export type DropIcon = "upload" | "download" | "check" | "close" | "browse" | "devices";
 
@@ -39,10 +39,11 @@ export interface DropUi {
 
 type Phase = "sending" | "offer" | "confirm" | "code" | "waiting" | "active" | "paused" | "done" | "ended" | "failed";
 
-export const DROP_PLATFORM_LABELS: Record<DropPlatform, string> = { android: "Android", windows: "Windows", macos: "macOS", linux: "Linux" };
-
 const dockText = {
   ru: {
+    thisComputer: "Этот компьютер",
+    pickDevice: "Выберите устройство для отправки.",
+    checkTag: "Сверьте метку в LevikDrop на нужном устройстве.",
     updateDevice: "Обновите Levik VPN на этом устройстве",
     readyLater: "Готово, когда закончится текущая передача",
     ready: "Готово принять файлы",
@@ -103,6 +104,9 @@ const dockText = {
     code: "Код",
   },
   en: {
+    thisComputer: "This computer",
+    pickDevice: "Choose a receiving device.",
+    checkTag: "Check the tag in LevikDrop on the receiving device.",
     updateDevice: "Update Levik VPN on this device",
     readyLater: "Ready after the current transfer",
     ready: "Ready to receive files",
@@ -198,6 +202,23 @@ export function dropDeviceStatus(device: DropDevice, busy: boolean, locale: Desk
   return device.platform === "android" ? t.openPhone : t.appClosed;
 }
 
+export function dropDeviceTitle(label: DropDeviceLabel): string {
+  return `<span class="drop-device-label"><bdi>${escapeHtml(label.name)}</bdi> <span class="drop-tag">${escapeHtml(label.tag)}</span></span>`;
+}
+
+export function dropDeviceIntro(drop: DropSnapshot, locale: DesktopLocale): string {
+  const t = dockText[locale];
+  const repeated = new Set(drop.devices.map(device => device.name)).size < drop.devices.length;
+  const local = drop.currentDevice ? `<p>${t.thisComputer} · ${dropDeviceTitle(drop.currentDevice)}</p>` : "";
+  return local + (repeated ? `<p>${t.checkTag}</p>` : local ? "" : `<p>${t.pickDevice}</p>`);
+}
+
+export function dropDeviceSubtitle(device: DropDevice, busy: boolean, locale: DesktopLocale): string {
+  const platform = DROP_PLATFORM_LABELS[device.platform];
+  const status = dropDeviceStatus(device, busy, locale);
+  return device.name === platform ? status : `${platform} · ${status}`;
+}
+
 export function mountDropUi(host: DropUiHost): DropUi {
   let locale = host.locale ?? "ru";
   let t = dockText[locale];
@@ -267,7 +288,7 @@ export function mountDropUi(host: DropUiHost): DropUi {
     const sendingTo = drop ? host.sendingTo() : null;
     if (sendingTo && !list.some((transfer) => transfer.role === "sender" && transfer.peerDeviceId === sendingTo && isOpenDropState(transfer.state))) {
       const device = drop?.devices.find((item) => item.deviceId === sendingTo);
-      wanted.push({ id: SENDING_CARD, phase: "sending", html: sendingCard(device?.name ?? t.device) });
+      wanted.push({ id: SENDING_CARD, phase: "sending", html: sendingCard(device ? dropDeviceText(device) : t.device) });
     }
     for (const transfer of shown) {
       const phase = phaseOf(transfer);
@@ -517,7 +538,7 @@ export function mountDropUi(host: DropUiHost): DropUi {
     const busy = false; // LAN transfers do not reserve the relay slot.
     const tiles = drop.devices.map((device) => {
       const ready = device.ready && device.supported && !busy;
-      return `<div class="drop-tile ${ready ? "is-ready" : ""}" data-overlay-device="${escapeAttribute(device.deviceId)}" data-ready="${ready}"><span class="drop-tile-icon" aria-hidden="true">${host.icon("devices")}</span><span class="drop-tile-name">${escapeHtml(device.name)}</span><span class="drop-tile-status">${DROP_PLATFORM_LABELS[device.platform]} · ${escapeHtml(dropDeviceStatus(device, busy, locale))}</span></div>`;
+      return `<div class="drop-tile ${ready ? "is-ready" : ""}" data-overlay-device="${escapeAttribute(device.deviceId)}" data-ready="${ready}"><span class="drop-tile-icon" aria-hidden="true">${host.icon("devices")}</span><span class="drop-tile-name">${dropDeviceTitle(device)}</span><span class="drop-tile-status">${escapeHtml(dropDeviceSubtitle(device, busy, locale))}</span></div>`;
     }).join("");
     const anyReady = drop.devices.some((device) => device.ready && device.supported) && !busy;
     const html = `<div class="drop-zone"><div class="drop-zone-mark" aria-hidden="true">${host.icon("upload")}</div>

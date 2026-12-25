@@ -23,9 +23,9 @@ import { shouldShowLogin } from "../shared/sessionState";
 import QRCode from "qrcode";
 import { isFinalState, REMOTE_COMMANDS, remoteCommandLabel, remoteIdleHint, remoteStatusText } from "../shared/remote";
 import type { IssuedCommand, RemoteCommand, RemoteDevice } from "../shared/remote";
-import { dropStatusText, formatDropBytes, isOpenDropState } from "../shared/drop";
+import { dropDeviceText, dropStatusText, formatDropBytes, isOpenDropState } from "../shared/drop";
 import type { DropControl, DropDevice, DropTransfer } from "../shared/drop";
-import { dropAmountText, dropDeviceStatus, dropFilesText, dropPercent, mountDropUi } from "./dropUi";
+import { dropAmountText, dropDeviceIntro, dropDeviceSubtitle, dropDeviceTitle, dropFilesText, dropPercent, mountDropUi } from "./dropUi";
 import { mountPairingUi } from "./pairingUi";
 
 const SUPPORT_CHAT_URL = "https://t.me/leviksupportbot";
@@ -896,7 +896,7 @@ function renderDrop(): string {
       <div class="pn-stack">
         <section class="pn-box pn-feature">
           ${panelOrb(glyph("send", 33))}
-          <h2>${features.drop.send}</h2><p>${panelText("Выберите устройство для отправки.", "Choose a receiving device.")}</p>
+          <h2>${features.drop.send}</h2>${dropDeviceIntro(drop, desktopLocale)}
           <div class="pn-group drop-devices">${devices}</div>
           ${drop.error ? `<p class="drop-error" role="status">${escapeHtml(drop.error)}</p>` : ""}
         </section>
@@ -923,10 +923,10 @@ function dropDeviceRow(device: DropDevice): string {
   const disabled = !device.ready || busy || dropSendingTo !== null;
   const online = device.ready && device.supported;
   return `<button class="pn-row drop-device" data-drop-send="${escapeAttribute(device.deviceId)}"
-    aria-label="${features.drop.sendTo} ${escapeAttribute(device.name)}" ${disabled ? "disabled" : ""}>
+    aria-label="${features.drop.sendTo} ${escapeAttribute(dropDeviceText(device))}" ${disabled ? "disabled" : ""}>
     <span class="pn-icon blue">${glyph(device.platform === "android" ? "phone" : "laptop")}</span>
-    <span class="pn-copy">${escapeHtml(device.name)}
-      <small>${REMOTE_PLATFORM_LABELS[device.platform]} · ${escapeHtml(dropDeviceStatus(device, busy, desktopLocale))}</small>
+    <span class="pn-copy">${dropDeviceTitle(device)}
+      <small>${escapeHtml(dropDeviceSubtitle(device, busy, desktopLocale))}</small>
     </span>
     ${online ? '<span class="pn-online" aria-hidden="true"></span>' : ""}
     ${dropSendingTo === device.deviceId ? '<span class="spinner"></span>' : glyph("chevron", 17)}

@@ -426,7 +426,7 @@ export class AppController extends EventEmitter<AppControllerEvents> {
     serverLoad: {},
     remote: { devices: [], commands: [], notes: {}, loadedAt: null },
     drop: {
-      available: false, loadedAt: null, devices: [], transfers: [], quota: null,
+      available: false, loadedAt: null, currentDevice: null, devices: [], transfers: [], quota: null,
       limits: { maxFiles: 20, maxBytes: 2 * 1024 ** 3 }, folder: app.getPath("downloads"), error: null,
     },
     selectedServerId: null,

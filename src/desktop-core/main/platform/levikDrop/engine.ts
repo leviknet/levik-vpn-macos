@@ -3,7 +3,7 @@ import { describeSources, freeBytes, planTargets, removePartials, TargetFiles, T
 import type { MarkDownloaded } from "./files";
 import { RelayLink } from "./link";
 import type { LinkHost, LinkStatus } from "./link";
-import { MAX_FILES, MAX_MANIFEST_ENTRIES, MAX_MANIFEST_NAME_UNITS, MAX_TOTAL } from "./protocol";
+import { MAX_FILES, MAX_MANIFEST_ENTRIES, MAX_MANIFEST_NAME_UNITS, MAX_TOTAL, sha256 } from "./protocol";
 import type { ManifestFile } from "./protocol";
 import { joinRelay, parseEndpoints } from "./relay";
 import type { RelayEndpoint } from "./relay";
@@ -11,8 +11,8 @@ import type { DropPlatform, ReceiverWork, SenderWork, SessionOutcome, Trust } fr
 import { DropStore, loadIdentity, Pins } from "./store";
 import type { Secrets, StoredReceiver, StoredSender } from "./store";
 import type { Identity } from "./session";
-import { dropFileCount, isOpenDropState } from "../../../shared/drop";
-import type { DropAnswer, DropControl, DropDevice, DropPrompt, DropSnapshot, DropState, DropTransfer } from "../../../shared/drop";
+import { DROP_PLATFORM_LABELS, dropDeviceText, dropFileCount, isOpenDropState } from "../../../shared/drop";
+import type { DropAnswer, DropControl, DropDevice, DropDeviceLabel, DropPrompt, DropSnapshot, DropState, DropTransfer } from "../../../shared/drop";
 import type { DesktopLocale } from "../../../shared/locale";
 
 /**
@@ -101,6 +101,17 @@ function time(value: unknown): number | null {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+// Same display tag as Android, independent of list order, readiness and key rotation.
+const TAG_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+function deviceLabel(id: string, rawName: string, platform: DropPlatform | null): DropDeviceLabel {
+  const system = platform ? DROP_PLATFORM_LABELS[platform] : "Levik VPN";
+  const name = rawName.trim().slice(0, 80);
+  const hash = sha256(Buffer.from(`levik-drop/device/${id}`));
+  const tag = "#" + Array.from(hash.subarray(0, 6), byte => TAG_ALPHABET.charAt(byte & 31)).join("");
+  return { name: !name || name === `Levik VPN for ${system}` || name === "Levik VPN" ? system : name, tag };
+}
+
 export function parseWebTransfer(value: unknown): WebTransfer | null {
   if (!record(value) || typeof value.id !== "string" || !UUID.test(value.id)) return null;
   if (value.role !== "sender" && value.role !== "receiver") return null;
@@ -110,14 +121,15 @@ export function parseWebTransfer(value: unknown): WebTransfer | null {
   if (!state || createdAt === null) return null;
   if (typeof value.fileCount !== "number" || !Number.isSafeInteger(value.fileCount) || value.fileCount < 1 || value.fileCount > MAX_FILES || typeof value.totalBytes !== "number" || !Number.isSafeInteger(value.totalBytes) || value.totalBytes < 0 || value.totalBytes > MAX_TOTAL) return null;
   if (value.protocol === 2 && value.route !== "auto" && value.route !== "lan" && value.route !== "relay") return null;
+  const peerPlatform = PLATFORMS.find((item) => item === value.peerPlatform) ?? null;
   return {
     protocol: value.protocol === 2 ? 2 : 1,
     route: value.route === "lan" || value.route === "auto" ? value.route : "relay",
     id: value.id,
     role: value.role,
     peerDeviceId: value.peerDeviceId,
-    peerName: value.peerName.slice(0, 80),
-    peerPlatform: PLATFORMS.find((item) => item === value.peerPlatform) ?? null,
+    peerName: dropDeviceText(deviceLabel(value.peerDeviceId, value.peerName, peerPlatform)),
+    peerPlatform,
     state,
     reason: typeof value.reason === "string" ? value.reason.slice(0, 40) : null,
     fileCount: value.fileCount,
@@ -127,14 +139,18 @@ export function parseWebTransfer(value: unknown): WebTransfer | null {
   };
 }
 
-export function parseDropDevices(value: unknown): DropDevice[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item): DropDevice[] => {
-    if (!record(item) || typeof item.deviceId !== "string" || typeof item.name !== "string" || item.current === true) return [];
+export function parseDropDevices(value: unknown): Pick<DropSnapshot, "currentDevice" | "devices"> {
+  const devices: DropDevice[] = [];
+  let currentDevice: DropDeviceLabel | null = null;
+  for (const item of Array.isArray(value) ? value : []) {
+    if (!record(item) || typeof item.deviceId !== "string" || !item.deviceId || typeof item.name !== "string") continue;
     const platform = PLATFORMS.find((entry) => entry === item.platform);
-    if (!platform) return [];
-    return [{ deviceId: item.deviceId, name: item.name.slice(0, 80), platform, ready: item.ready === true, supported: typeof item.keyId === "string" }];
-  });
+    if (!platform) continue;
+    const label = deviceLabel(item.deviceId, item.name, platform);
+    if (item.current === true) currentDevice = label;
+    else devices.push({ deviceId: item.deviceId, ...label, platform, ready: item.ready === true, supported: typeof item.keyId === "string" });
+  }
+  return { currentDevice, devices };
 }
 
 function parseConnection(value: unknown): { token: string; endpoints: RelayEndpoint[] } | null {
@@ -161,7 +177,7 @@ export class DropEngine extends EventEmitter<DropEngineEvents> {
   private creating = 0;
   private web = new Map<string, WebTransfer>();
   private webLoaded = false;
-  private devices: DropDevice[] = [];
+  private directory = parseDropDevices(null);
   private available = false;
   private loadedAt: number | null = null;
   private quota: DropSnapshot["quota"] = null;
@@ -261,7 +277,7 @@ export class DropEngine extends EventEmitter<DropEngineEvents> {
     }
     this.web.clear();
     this.webLoaded = false;
-    this.devices = [];
+    this.directory = parseDropDevices(null);
     this.available = false;
     this.loadedAt = null;
     this.quota = null;
@@ -321,7 +337,7 @@ export class DropEngine extends EventEmitter<DropEngineEvents> {
     return {
       available: this.available,
       loadedAt: this.loadedAt,
-      devices: this.devices,
+      ...this.directory,
       transfers,
       quota: this.quota,
       limits: this.limits,
@@ -443,7 +459,7 @@ export class DropEngine extends EventEmitter<DropEngineEvents> {
     if (!this.current(generation)) return;
     if (record(devices)) {
       this.available = devices.available === true;
-      this.devices = parseDropDevices(devices.devices);
+      this.directory = parseDropDevices(devices.devices);
       if (record(devices.limits)) {
         const { maxFiles, maxBytes } = devices.limits;
         if (typeof maxFiles === "number" && typeof maxBytes === "number") {
