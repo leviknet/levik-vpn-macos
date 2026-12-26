@@ -34,6 +34,10 @@ describe("Dedicated IP", () => {
     } }, order);
     const valid = "https://pay.platega.io/p/test";
     expect(checkout(valid)).toBe(valid);
+    const invoice = `https://pay.anore.cc/${uuid}`;
+    expect(checkout(invoice)).toBe(invoice);
+    for (const url of [`${invoice}?next=other`, `${invoice}#fragment`, `https://pay.anore.cc.example.org/${uuid}`,
+      `https://user@pay.anore.cc/${uuid}`, "https://pay.anore.cc/other"]) expect(checkout(url)).toBeNull();
     expect(checkout(valid, "personal_renew")).toBeNull();
     for (const url of ["https://pay.platega.io.evil.test/", "http://app.platega.io/",
       "https://pay.platega.io:444/", "https://user@pay.platega.io/", "file:///test", ""]) expect(checkout(url)).toBeNull();

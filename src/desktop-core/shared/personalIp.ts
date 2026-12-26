@@ -102,5 +102,8 @@ export function personalCheckout(response: unknown, request: PersonalOrder): str
   if (kind !== request.kind || paymentMethodId !== request.paymentMethodId || !count(amountRub, 1)
     || typeof paymentUrl !== "string" || !paymentUrl.startsWith("https://") || !URL.canParse(paymentUrl)) return null;
   const url = new URL(paymentUrl);
+  if (url.origin === "https://pay.anore.cc") {
+    return /^https:\/\/pay\.anore\.cc\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(paymentUrl) ? url.href : null;
+  }
   return origins.has(url.origin) && !url.username && !url.password && !url.hash ? url.href : null;
 }
