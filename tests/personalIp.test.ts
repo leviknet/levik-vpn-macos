@@ -18,7 +18,7 @@ describe("Dedicated IP", () => {
   });
   it("authorizes a single subscription, state and country and never forwards arbitrary fields", () => {
     expect(personalOrder(order, [])).toBeNull();
-    for (const change of [{ country: "US" }, { paymentMethodId: "card" }, { kind: "personal_renew" }, { subscriptionId: "other" }]) {
+    for (const change of [{ country: "US" }, { paymentMethodId: "unknown" }, { kind: "personal_renew" }, { subscriptionId: "other" }]) {
       expect(personalOrder({ ...order, ...change }, [item(offer)])).toBeNull();
     }
     expect(personalOrder({ ...order, price: 1 }, [item(offer)])).toEqual(order);
@@ -27,6 +27,28 @@ describe("Dedicated IP", () => {
     expect(personalOrder(renew, [item(active)])).toEqual(renew);
     expect(personalOrder({ ...renew, country: "GB" }, [item(active)])).toBeNull();
     expect(personalOrder(renew, [item({ ...active, refundPending: true })])).toBeNull();
+  });
+  it("matches the displayed total and provider for owner-configured payment methods", async () => {
+    const methods = personalMethods({ paymentMethods: [
+      { id: "card", title: "Картой", feePercent: 0, fixedTotal: true },
+      { id: "sbp_backup", title: "Запасной СБП", feePercent: 4, fixedTotal: true },
+      { id: "sbp", title: "<u>", feePercent: 0, fixedTotal: true },
+    ] });
+    expect(methods.map(m => m.id)).toEqual(["card", "sbp_backup"]);
+    const panel = new PersonalIpPanel();
+    const api = { personalPaymentMethods: async () => methods, refreshAccount: vi.fn(), payPersonalIp: vi.fn(async () => {}), openCabinet: vi.fn() };
+    for (const ipAction of ["open", "country", "sbp_backup"]) {
+      await panel.act({ ipAction, region: "NL" }, item(offer), api, () => {}, () => {});
+    }
+    expect(panel.render(item(offer), "ru")).toContain("Запасной СБП · 363 ₽");
+    await panel.act({ ipAction: "pay" }, item(offer), api, () => {}, () => {});
+    const request = { ...order, paymentMethodId: "sbp_backup" as const, expectedAmountRub: 363 };
+    expect(api.payPersonalIp).toHaveBeenCalledWith(request);
+    expect(personalOrder(request, [item(offer)])).toEqual(request);
+    const url = "https://payment.platega.com/p/test";
+    const checkout = (amountRub: number) => personalCheckout({ ok: true, order: { ...request, amountRub, paymentUrl: url } }, request);
+    expect(checkout(363)).toBe(url);
+    expect(checkout(364)).toBeNull();
   });
   it("opens only matching orders and payment origins", () => {
     const checkout = (paymentUrl: string, kind = order.kind) => personalCheckout({ ok: true, order: {

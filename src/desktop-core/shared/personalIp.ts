@@ -22,7 +22,12 @@ export interface PersonalOrder {
   kind: "personal_ip" | "personal_renew";
   subscriptionId: string;
   country: string;
-  paymentMethodId: "sbp" | "crypto";
+  paymentMethodId: "sbp" | "card" | "sbp_backup" | "crypto";
+  expectedAmountRub?: number;
+}
+
+export function isPaymentMethod(value: unknown): value is PersonalOrder["paymentMethodId"] {
+  return value === "sbp" || value === "card" || value === "sbp_backup" || value === "crypto";
 }
 
 const regions = new Set("US GB DE NL FR CA CZ JP HK SG KR IT ES PL IL TW IN BR TH TR RO LV AT".split(" "));
@@ -64,14 +69,15 @@ export function personalFields(data: unknown): { personalIp?: PersonalIp } {
 
 export function personalOrder(input: unknown, subscriptions: readonly { uuid: string; personalIp?: PersonalIp }[]): PersonalOrder | null {
   if (!record(input)) return null;
-  const { kind, subscriptionId, country, paymentMethodId } = input;
+  const { kind, subscriptionId, country, paymentMethodId, expectedAmountRub } = input;
   if (typeof subscriptionId !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(subscriptionId)
-    || !region(country) || (paymentMethodId !== "sbp" && paymentMethodId !== "crypto")) return null;
+    || !region(country) || !isPaymentMethod(paymentMethodId)
+    || (expectedAmountRub !== undefined && (!count(expectedAmountRub, 1) || expectedAmountRub > 1_000_000))) return null;
   const ip = subscriptions.find(item => item.uuid === subscriptionId)?.personalIp;
   if (!ip || ip.refundPending) return null;
   if ((kind === "personal_ip" && ip.state === "available" && ip.countries.includes(country))
     || (kind === "personal_renew" && ip.state === "active" && ip.address && ip.country === country)) {
-    return { kind, subscriptionId, country, paymentMethodId };
+    return { kind, subscriptionId, country, paymentMethodId, ...(expectedAmountRub !== undefined && { expectedAmountRub }) };
   }
   return null;
 }
@@ -79,6 +85,12 @@ export function personalOrder(input: unknown, subscriptions: readonly { uuid: st
 export interface PersonalMethod {
   id: PersonalOrder["paymentMethodId"];
   feePercent: number;
+  title?: string;
+  fixedTotal?: boolean;
+}
+
+export function ipTotal(base: number, method?: PersonalMethod): number {
+  return method?.fixedTotal ? Math.ceil(base * (100 + method.feePercent) / 100) : base;
 }
 
 export function personalMethods(catalog: unknown): PersonalMethod[] {
@@ -86,9 +98,13 @@ export function personalMethods(catalog: unknown): PersonalMethod[] {
   if (record(catalog) && Array.isArray(catalog.paymentMethods)) {
     for (const method of catalog.paymentMethods) {
       if (!record(method)) continue;
-      const { id, feePercent } = method;
-      if ((id === "sbp" || id === "crypto") && typeof feePercent === "number" && feePercent >= 0 && feePercent <= 100
-        && !methods.some(m => m.id === id)) methods.push({ id, feePercent });
+      const { id, feePercent, fixedTotal, title } = method;
+      if (fixedTotal === true && (typeof title !== "string" || !title.trim() || title.length > 72
+        || /[<>&%₽]|anore|platega/i.test(title) || !Number.isInteger(feePercent))) continue;
+      if (isPaymentMethod(id) && typeof feePercent === "number" && feePercent >= 0 && feePercent <= 100
+        && !methods.some(m => m.id === id)) methods.push({
+          id, feePercent, ...(fixedTotal === true && typeof title === "string" && { title, fixedTotal }),
+        });
     }
   }
   return methods;
@@ -100,8 +116,10 @@ export function personalCheckout(response: unknown, request: PersonalOrder): str
   if (!record(response) || response.ok !== true || !record(response.order)) return null;
   const { paymentUrl, kind, amountRub, paymentMethodId } = response.order;
   if (kind !== request.kind || paymentMethodId !== request.paymentMethodId || !count(amountRub, 1)
+    || (request.expectedAmountRub !== undefined && amountRub !== request.expectedAmountRub)
     || typeof paymentUrl !== "string" || !paymentUrl.startsWith("https://") || !URL.canParse(paymentUrl)) return null;
   const url = new URL(paymentUrl);
+  if (request.expectedAmountRub !== undefined && (request.paymentMethodId === "sbp_backup") !== origins.has(url.origin)) return null;
   if (url.origin === "https://pay.anore.cc") {
     return /^https:\/\/pay\.anore\.cc\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(paymentUrl) ? url.href : null;
   }

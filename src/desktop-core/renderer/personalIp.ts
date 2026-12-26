@@ -1,5 +1,5 @@
 import type { DesktopLocale } from "../shared/locale";
-import type { PersonalIp, PersonalMethod, PersonalOrder } from "../shared/personalIp";
+import { ipTotal, isPaymentMethod, type PersonalIp, type PersonalMethod, type PersonalOrder } from "../shared/personalIp";
 import { glyph } from "./glyph";
 
 interface Subscription {
@@ -57,7 +57,8 @@ export class PersonalIpPanel {
     const status = ip.refundPending ? t("Ожидаем возврат", "Refund requested")
       : waiting ? (ip.address ? t("Продлеваем", "Renewing") : t("Подключаем", "Activating"))
       : active ? t("Активен", "Active") : ip.state === "suspended" ? t("Приостановлен", "Paused") : "ISP";
-    const price = `${ip.priceRub} ₽ · ${t("30 дней", "30 days")}`;
+    const selected = form?.methods?.find(m => m.id === form.method);
+    const price = `${ipTotal(ip.priceRub, selected)} ₽ · ${t("30 дней", "30 days")}`;
     return `<section class="pn-box pip" data-ip-id="${item.uuid}">
       <header><span class="pip-icon">${glyph("globe", 23)}</span><h2>${t("Выделенный IP", "Dedicated IP")}</h2>
         <span class="pip-badge" role="status">${status}</span>
@@ -91,9 +92,13 @@ export class PersonalIpPanel {
             ? `<small role="status">${t("Получаем способы оплаты…", "Loading payment methods…")}</small>`
             : !form.methods.length ? `<p>${t("Оплата временно недоступна", "Payments are unavailable")}</p>${button("open", t("Повторить", "Retry"))}`
             : `<b>${t("Способ оплаты", "Payment method")}</b>
-            <div class="pip-methods">${form.methods.map(({ id, feePercent }) => {
-              const name = id === "sbp" ? t("СБП", "SBP") : t("Криптовалюта", "Crypto");
-              return button(id, (form.method === id ? glyph("check", 16) : "") + name + (feePercent ? ` · +${feePercent}%` : ""),
+            <div class="pip-methods">${form.methods.map(method => {
+              const { id, feePercent, title } = method;
+              const defaults = { sbp: t("СБП", "SBP"), card: t("Банковская карта", "Bank card"),
+                sbp_backup: t("СБП · резервный", "SBP · backup"), crypto: t("Криптовалюта", "Crypto") };
+              const name = (title || defaults[id]).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+              const suffix = method.fixedTotal ? ` · ${ipTotal(ip.priceRub, method)} ₽` : feePercent ? ` · +${feePercent}%` : "";
+              return button(id, (form.method === id ? glyph("check", 16) : "") + name + suffix,
                 `aria-pressed="${form.method === id}"`);
             }).join("")}</div>
             <small>${active ? t("Продлим тот же адрес после оплаты.", "We’ll renew the same IP after payment.") : activationNote}</small>
@@ -137,12 +142,14 @@ export class PersonalIpPanel {
           form.country = data.region;
           form.choosing = false;
         } else if (action === "choose") form.choosing = !form.choosing;
-        else if (action === "sbp" || action === "crypto") form.method = action;
+        else if (isPaymentMethod(action) && form.methods?.some(m => m.id === action)) form.method = action;
         else if (action === "pay" && form.methods?.some(m => m.id === form.method) && form.country) {
           this.pending = true;
           render();
           try {
-            await api.payPersonalIp({ subscriptionId: id, country: form.country, paymentMethodId: form.method,
+            const selected = form.methods.find(m => m.id === form.method);
+            await api.payPersonalIp({
+              ...(selected?.fixedTotal && { expectedAmountRub: ipTotal(ip.priceRub, selected) }), subscriptionId: id, country: form.country, paymentMethodId: form.method,
               kind: ip.state === "active" ? "personal_renew" : "personal_ip" });
           } finally {
             this.pending = false;
